@@ -184,7 +184,7 @@ pub fn load_picture_from_url(app: &Arc<AppCore>, picture: &gtk::Picture, url: St
     }
     let weak = picture.downgrade();
     app.images
-        .load_texture(app.rt.handle(), url, move |tex_opt| {
+        .load_texture_sized(app.rt.handle(), url, Some((1920, 1080)), move |tex_opt| {
             if let Some(pic) = weak.upgrade() {
                 pic.set_paintable(tex_opt.as_ref());
             }
@@ -202,7 +202,7 @@ pub fn load_cover_from_url(
     }
     let weak = cover.downgrade();
     app.images
-        .load_texture(app.rt.handle(), url, move |tex_opt| {
+        .load_texture_sized(app.rt.handle(), url, Some((640, 360)), move |tex_opt| {
             if let Some(c) = weak.upgrade() {
                 c.set_texture(tex_opt);
             }
@@ -216,7 +216,7 @@ pub fn load_image_from_url(app: &Arc<AppCore>, image: &gtk::Image, url: String) 
     }
     let weak = image.downgrade();
     app.images
-        .load_texture(app.rt.handle(), url, move |tex_opt| {
+        .load_texture_sized(app.rt.handle(), url, Some((128, 128)), move |tex_opt| {
             if let Some(img) = weak.upgrade() {
                 if let Some(tex) = tex_opt {
                     img.set_paintable(Some(&tex));

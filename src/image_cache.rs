@@ -1,5 +1,7 @@
 use gtk4::gdk;
 use gtk4::glib;
+use gtk4::prelude::ObjectExt;
+use image::imageops::FilterType;
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -10,11 +12,13 @@ use std::sync::{Arc, Mutex};
 
 static CB_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
+type CacheKey = (String, u32, u32);
+
 thread_local! {
     static MAIN_CBS: RefCell<HashMap<u64, Box<dyn FnOnce(Option<gdk::Texture>)>>> = RefCell::new(HashMap::new());
+    static WEAK_TEXTURES: RefCell<HashMap<CacheKey, glib::WeakRef<gdk::Texture>>> = RefCell::new(HashMap::new());
 }
 
-#[derive(Clone)]
 pub struct DecodedImage {
     pub width: u32,
     pub height: u32,
@@ -22,9 +26,9 @@ pub struct DecodedImage {
 }
 
 impl DecodedImage {
-    pub fn to_texture(&self) -> gdk::Texture {
+    pub fn into_texture(self) -> gdk::Texture {
         let stride = (self.width as usize) * 4;
-        let glib_bytes = glib::Bytes::from(&self.rgba);
+        let glib_bytes = glib::Bytes::from_owned(self.rgba);
         gdk::MemoryTexture::new(
             self.width as i32,
             self.height as i32,
@@ -36,13 +40,13 @@ impl DecodedImage {
     }
 }
 
-/// Cached, low-memory image loader with disk persistence.
-/// Decodes images off the main thread and creates `gdk::Texture` on the GTK main thread.
+/// Disk-backed, low-memory image loader.
+/// Decodes and downscales images off the main thread, avoids keeping duplicate raw RGBA buffers
+/// in RAM, and shares live `gdk::Texture` instances via weak references.
 pub struct ImageCache {
     cache_dir: PathBuf,
     client: reqwest::Client,
-    decoded_cache: Mutex<HashMap<String, DecodedImage>>,
-    in_flight: Mutex<HashMap<String, Vec<u64>>>,
+    in_flight: Mutex<HashMap<CacheKey, Vec<u64>>>,
     failed: Mutex<HashSet<String>>,
 }
 
@@ -59,7 +63,6 @@ impl ImageCache {
         Arc::new(Self {
             cache_dir: images_dir,
             client,
-            decoded_cache: Mutex::new(HashMap::new()),
             in_flight: Mutex::new(HashMap::new()),
             failed: Mutex::new(HashSet::new()),
         })
@@ -72,14 +75,17 @@ impl ImageCache {
         self.cache_dir.join(format!("{hex}.img"))
     }
 
-    pub fn clear_failed(&self) {
-        if let Ok(mut f) = self.failed.lock() {
-            f.clear();
-        }
-    }
-
-    pub fn decode_bytes(bytes: &[u8]) -> Option<DecodedImage> {
+    pub fn decode_bytes_scaled(bytes: &[u8], max_size: Option<(u32, u32)>) -> Option<DecodedImage> {
         let dyn_img = image::load_from_memory(bytes).ok()?;
+        let dyn_img = if let Some((mw, mh)) = max_size {
+            if mw > 0 && mh > 0 && (dyn_img.width() > mw || dyn_img.height() > mh) {
+                dyn_img.resize(mw, mh, FilterType::Triangle)
+            } else {
+                dyn_img
+            }
+        } else {
+            dyn_img
+        };
         let rgba = dyn_img.to_rgba8();
         let (width, height) = rgba.dimensions();
         if width == 0 || height == 0 {
@@ -92,13 +98,14 @@ impl ImageCache {
         })
     }
 
-    pub fn decode_bytes_to_texture(bytes: &[u8]) -> Option<gdk::Texture> {
-        Self::decode_bytes(bytes).map(|d| d.to_texture())
-    }
-
     /// Must be called from the GTK main thread.
-    pub fn load_texture<F>(self: &Arc<Self>, rt: &tokio::runtime::Handle, url: String, cb: F)
-    where
+    pub fn load_texture_sized<F>(
+        self: &Arc<Self>,
+        rt: &tokio::runtime::Handle,
+        url: String,
+        max_size: Option<(u32, u32)>,
+        cb: F,
+    ) where
         F: FnOnce(Option<gdk::Texture>) + 'static,
     {
         if url.is_empty() {
@@ -106,12 +113,20 @@ impl ImageCache {
             return;
         }
 
-        // Fast path: in-memory cache
-        if let Ok(guard) = self.decoded_cache.lock() {
-            if let Some(img) = guard.get(&url) {
-                cb(Some(img.to_texture()));
-                return;
-            }
+        let key: CacheKey = match max_size {
+            Some((w, h)) => (url.clone(), w, h),
+            None => (url.clone(), 0, 0),
+        };
+
+        // Fast path: reuse an already-live gdk::Texture held by a visible widget
+        let live_tex = WEAK_TEXTURES.with(|map| {
+            map.borrow()
+                .get(&key)
+                .and_then(|weak| weak.upgrade())
+        });
+        if let Some(tex) = live_tex {
+            cb(Some(tex));
+            return;
         }
 
         // Local file path support
@@ -119,9 +134,9 @@ impl ImageCache {
             let p = PathBuf::from(&url);
             if p.exists() {
                 if let Ok(bytes) = fs::read(&p) {
-                    if let Some(decoded) = Self::decode_bytes(&bytes) {
-                        let tex = decoded.to_texture();
-                        self.insert_decoded(&url, decoded);
+                    if let Some(decoded) = Self::decode_bytes_scaled(&bytes, max_size) {
+                        let tex = decoded.into_texture();
+                        store_weak_texture(key, &tex);
                         cb(Some(tex));
                         return;
                     }
@@ -131,6 +146,13 @@ impl ImageCache {
             return;
         }
 
+        if let Ok(f) = self.failed.lock() {
+            if f.contains(&url) {
+                cb(None);
+                return;
+            }
+        }
+
         let cb_id = CB_ID_SEQ.fetch_add(1, Ordering::Relaxed);
         MAIN_CBS.with(|cbs| {
             cbs.borrow_mut().insert(cb_id, Box::new(cb));
@@ -138,11 +160,11 @@ impl ImageCache {
 
         let should_spawn = {
             let mut inflight = self.in_flight.lock().unwrap();
-            if let Some(waiters) = inflight.get_mut(&url) {
+            if let Some(waiters) = inflight.get_mut(&key) {
                 waiters.push(cb_id);
                 false
             } else {
-                inflight.insert(url.clone(), vec![cb_id]);
+                inflight.insert(key.clone(), vec![cb_id]);
                 true
             }
         };
@@ -177,10 +199,12 @@ impl ImageCache {
             };
 
             let decoded_opt = if let Some(raw) = raw_bytes {
-                let decoded = tokio::task::spawn_blocking(move || Self::decode_bytes(&raw))
-                    .await
-                    .ok()
-                    .flatten();
+                let decoded = tokio::task::spawn_blocking(move || {
+                    Self::decode_bytes_scaled(&raw, max_size)
+                })
+                .await
+                .ok()
+                .flatten();
                 if decoded.is_none() {
                     let _ = tokio::fs::remove_file(&disk_path).await;
                 }
@@ -189,8 +213,7 @@ impl ImageCache {
                 None
             };
 
-            if let Some(ref img) = decoded_opt {
-                this.insert_decoded(&url, img.clone());
+            if decoded_opt.is_some() {
                 if let Ok(mut f) = this.failed.lock() {
                     f.remove(&url);
                 }
@@ -200,30 +223,35 @@ impl ImageCache {
 
             let waiters = {
                 let mut inflight = this.in_flight.lock().unwrap();
-                inflight.remove(&url).unwrap_or_default()
+                inflight.remove(&key).unwrap_or_default()
             };
 
-            glib::MainContext::default().invoke(move || {
-                let tex = decoded_opt.as_ref().map(|d| d.to_texture());
-                for id in waiters {
-                    let cb_opt = MAIN_CBS.with(|cbs| cbs.borrow_mut().remove(&id));
-                    if let Some(cb) = cb_opt {
-                        cb(tex.clone());
+            let mut payload = Some((decoded_opt, key, waiters));
+            glib::idle_add(move || {
+                if let Some((decoded_opt, key, waiters)) = payload.take() {
+                    let tex = decoded_opt.map(DecodedImage::into_texture);
+                    if let Some(ref t) = tex {
+                        store_weak_texture(key, t);
+                    }
+                    for id in waiters {
+                        let cb_opt = MAIN_CBS.with(|cbs| cbs.borrow_mut().remove(&id));
+                        if let Some(cb) = cb_opt {
+                            cb(tex.clone());
+                        }
                     }
                 }
+                glib::ControlFlow::Break
             });
         });
     }
+}
 
-    fn insert_decoded(&self, url: &str, img: DecodedImage) {
-        if let Ok(mut map) = self.decoded_cache.lock() {
-            // Keep memory bounded (~32 decoded images max)
-            if map.len() >= 32 {
-                if let Some(first_key) = map.keys().next().cloned() {
-                    map.remove(&first_key);
-                }
-            }
-            map.insert(url.to_string(), img);
+fn store_weak_texture(key: CacheKey, tex: &gdk::Texture) {
+    WEAK_TEXTURES.with(|map| {
+        let mut guard = map.borrow_mut();
+        if guard.len() >= 64 {
+            guard.retain(|_, v| v.upgrade().is_some());
         }
-    }
+        guard.insert(key, tex.downgrade());
+    });
 }
