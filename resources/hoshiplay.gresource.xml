@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/dev/hoshiplay/Launcher/icons/scalable/apps">
+    <file alias="dev.hoshiplay.Launcher.svg" compressed="true">hoshiplay.svg</file>
+    <file alias="dev.hoshiplay.Launcher-symbolic.svg" compressed="true">tray-icon.svg</file>
+  </gresource>
+</gresources>

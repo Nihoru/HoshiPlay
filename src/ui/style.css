@@ -1,0 +1,216 @@
+/* Minimalist GTK4/Libadwaita stylesheet respecting Noctalia & Adwaita theme tokens */
+
+.sidebar-game-row {
+    padding: 6px 8px;
+    border-radius: 10px;
+}
+
+.sidebar-game-icon {
+    border-radius: 8px;
+    border: 1px solid alpha(@window_fg_color, 0.14);
+    background-color: @card_bg_color;
+}
+
+.sidebar-nav-row {
+    padding: 8px 10px;
+    border-radius: 10px;
+}
+
+.sidebar-section-title {
+    font-size: 0.78em;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    opacity: 0.6;
+}
+
+.update-badge-dot {
+    min-width: 8px;
+    min-height: 8px;
+    border-radius: 9999px;
+    background-color: @accent_bg_color;
+}
+
+.hero-container {
+    background-color: @window_bg_color;
+}
+
+.hero-scrim {
+    background: linear-gradient(
+        to bottom,
+        alpha(@window_bg_color, 0.12) 0%,
+        alpha(@window_bg_color, 0.0) 32%,
+        alpha(@window_bg_color, 0.55) 72%,
+        @window_bg_color 100%
+    );
+}
+
+.hero-top-scrim {
+    background: linear-gradient(
+        to bottom,
+        alpha(@window_bg_color, 0.45) 0%,
+        transparent 100%
+    );
+}
+
+.floating-stat-pill {
+    background-color: alpha(@card_bg_color, 0.86);
+    color: @card_fg_color;
+    border: 1px solid alpha(@window_fg_color, 0.12);
+    border-radius: 12px;
+    padding: 8px 14px;
+}
+
+.floating-control-pill {
+    background-color: alpha(@card_bg_color, 0.82);
+    color: @card_fg_color;
+    border: 1px solid alpha(@window_fg_color, 0.14);
+    border-radius: 9999px;
+}
+
+.floating-control-pill:hover {
+    background-color: @card_bg_color;
+}
+
+.game-hero-icon {
+    border-radius: 14px;
+    border: 1px solid alpha(@window_fg_color, 0.16);
+    background-color: @card_bg_color;
+}
+
+.meta-chip {
+    background-color: alpha(@card_bg_color, 0.9);
+    color: alpha(@window_fg_color, 0.85);
+    border: 1px solid alpha(@window_fg_color, 0.1);
+    border-radius: 9999px;
+    padding: 3px 10px;
+    font-size: 0.82em;
+    font-weight: 600;
+}
+
+.accent-chip {
+    background-color: alpha(@accent_bg_color, 0.2);
+    color: @accent_color;
+    border: 1px solid alpha(@accent_bg_color, 0.4);
+    border-radius: 9999px;
+    padding: 3px 10px;
+    font-size: 0.82em;
+    font-weight: 600;
+}
+
+.warning-action {
+    background-color: var(--warning-bg-color, alpha(@warning_color, 0.25));
+    color: var(--warning-fg-color, @window_fg_color);
+}
+
+.success-action {
+    background-color: @accent_bg_color;
+    color: @accent_fg_color;
+}
+
+.catalog-card {
+    background-color: @card_bg_color;
+    color: @card_fg_color;
+    border: 1px solid alpha(@window_fg_color, 0.08);
+    border-radius: 14px;
+    padding: 12px;
+}
+
+.catalog-game-card {
+    background-color: @card_bg_color;
+    color: @card_fg_color;
+    border: 1px solid alpha(@window_fg_color, 0.10);
+    border-radius: 14px;
+    padding: 0px;
+}
+
+.catalog-game-card:hover {
+    border-color: alpha(@accent_bg_color, 0.65);
+}
+
+.catalog-cover-scrim {
+    background: linear-gradient(
+        to bottom,
+        alpha(@window_bg_color, 0.10) 0%,
+        transparent 38%,
+        alpha(@card_bg_color, 0.72) 86%,
+        @card_bg_color 100%
+    );
+}
+
+.installed-badge {
+    background-color: @accent_bg_color;
+    color: @accent_fg_color;
+    border-radius: 9999px;
+    padding: 3px 10px;
+    font-size: 0.78em;
+    font-weight: 700;
+}
+
+.version-pill-overlay {
+    background-color: alpha(@window_bg_color, 0.78);
+    color: @window_fg_color;
+    border: 1px solid alpha(@window_fg_color, 0.16);
+    border-radius: 9999px;
+    padding: 3px 9px;
+    font-size: 0.78em;
+    font-weight: 600;
+}
+
+.banner-warning-bar {
+    background-color: alpha(var(--warning-bg-color, @card_bg_color), 0.95);
+    color: var(--warning-fg-color, @window_fg_color);
+    border-bottom: 1px solid alpha(@window_fg_color, 0.1);
+    padding: 6px 14px;
+}
+
+.banner-accent-bar {
+    background-color: alpha(@accent_bg_color, 0.16);
+    color: @window_fg_color;
+    border-bottom: 1px solid alpha(@accent_bg_color, 0.35);
+    padding: 6px 14px;
+}
+
+.downloads-hero-card {
+    background-color: @card_bg_color;
+    color: @card_fg_color;
+    border: 1px solid alpha(@window_fg_color, 0.1);
+    border-radius: 14px;
+}
+
+.downloads-banner-fade {
+    background: linear-gradient(
+        to right,
+        alpha(@card_bg_color, 0.35) 0%,
+        alpha(@card_bg_color, 0.88) 55%,
+        @card_bg_color 100%
+    );
+}
+
+.disk-bar-bg {
+    background-color: alpha(@window_fg_color, 0.1);
+    border-radius: 9999px;
+    min-height: 8px;
+}
+
+.disk-bar-used {
+    background-color: alpha(@window_fg_color, 0.35);
+    border-radius: 9999px;
+}
+
+.disk-bar-game {
+    background-color: @accent_bg_color;
+    border-radius: 9999px;
+}
+
+.disk-bar-error {
+    background-color: @destructive_bg_color;
+    border-radius: 9999px;
+}
+
+.mono {
+    font-family: monospace;
+}
+
+.dim-value {
+    opacity: 0.72;
+}

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- GNOME symbolic monochrome Play + Hoshi star (transparent background) -->
+  <path d="M 12 18
+           C 12 13.4 17.0 10.6 21.0 13.0
+           L 46.2 28.0
+           C 50.2 30.4 50.2 35.6 46.2 38.0
+           L 21.0 53.0
+           C 17.0 55.4 12 52.6 12 48.0 Z"
+        fill="#DEDDDA"/>
+  <path d="M 48 9
+           Q 49.8 16.0 57 17.5
+           Q 49.8 19.0 48 26
+           Q 46.2 19.0 39 17.5
+           Q 46.2 16.0 48 9 Z"
+        fill="#DEDDDA"/>
+</svg>

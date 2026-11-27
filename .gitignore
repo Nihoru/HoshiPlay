@@ -1,0 +1,13 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# Reference upstream checkout (not part of HoshiPlay source tree)
+/TwintailLauncher-upstream/
+
+# Editor / temporary / backup files
+*.bak*
+*.orig
+*.swp
+*~
+.DS_Store

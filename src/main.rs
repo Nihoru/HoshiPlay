@@ -1,0 +1,300 @@
+mod app;
+mod backend;
+mod config;
+mod db;
+mod i18n;
+mod image_cache;
+mod models;
+mod repo;
+mod tray;
+mod ui;
+
+use app::AppCore;
+use backend::{connection, download_queue, downloader, runners, utils};
+use config::CliArgs;
+use gtk4 as gtk;
+use gtk::{gio, prelude::*};
+use libadwaita as adw;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use ui::window::MainWindow;
+
+const APP_GRESOURCE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/hoshiplay.gresource"));
+
+fn register_embedded_resources() {
+    if let Ok(resource) = gio::Resource::from_data(&gtk::glib::Bytes::from_static(APP_GRESOURCE)) {
+        gio::resources_register(&resource);
+    }
+}
+
+fn main() -> gtk::glib::ExitCode {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    utils::raise_fd_limit(8192);
+
+    // Parse initial args once so `--help` works immediately before GTK activation
+    let initial_cli = CliArgs::parse_env();
+    register_embedded_resources();
+
+    let adw_app = adw::Application::builder()
+        .application_id(config::APP_ID)
+        .resource_base_path("/dev/hoshiplay/Launcher")
+        .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
+        .build();
+
+    let state: Rc<RefCell<Option<(Arc<AppCore>, Rc<MainWindow>)>>> = Rc::new(RefCell::new(None));
+    let initial_cli_opt = Rc::new(RefCell::new(Some(initial_cli)));
+
+    adw_app.connect_command_line(move |app_handle, cmdline| {
+        let mut launch_id: Option<String> = None;
+        let args_os = cmdline.arguments();
+        for a in args_os.iter().skip(1) {
+            let s = a.to_string_lossy();
+            if let Some(rest) = s.strip_prefix("--install=") {
+                launch_id = Some(rest.to_string());
+            }
+        }
+        // Also support `--install <ID>` form
+        let args_strings: Vec<String> = args_os
+            .iter()
+            .skip(1)
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        for pair in args_strings.windows(2) {
+            if pair[0] == "--install" {
+                launch_id = Some(pair[1].clone());
+            }
+        }
+
+        if state.borrow().is_none() {
+            gtk::Window::set_default_icon_name(config::APP_ID);
+            ui::load_css();
+            let cli = initial_cli_opt
+                .borrow_mut()
+                .take()
+                .unwrap_or_else(|| CliArgs {
+                    help: false,
+                    install: launch_id.clone(),
+                    data_dir: None,
+                });
+
+            let data_dir = config::resolve_data_dir(cli.data_dir.as_deref());
+            log::info!("Using data directory: {}", data_dir.display());
+            if launch_id.is_none() {
+                launch_id = cli.install;
+            }
+
+            let core = match AppCore::init(data_dir) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("Fatal initialization error: {e}");
+                    return gtk::glib::ExitCode::FAILURE;
+                }
+            };
+
+            let queue =
+                download_queue::start_download_queue_worker(Arc::clone(&core), 1, downloader::run_queued_job);
+            *core.downloads.queue.lock().unwrap() = Some(queue);
+
+            // Background initialization tasks (non-blocking)
+            tray::init_tray(Arc::clone(&core), Arc::clone(&core.window_visible));
+            connection::start_connection_monitor(Arc::clone(&core));
+            core.refresh_repositories_async();
+            core.check_app_update_async();
+            downloader::check_and_download_steamrt_async(&core);
+            downloader::check_extras_on_startup_async(&core);
+
+            let core_runners = Arc::clone(&core);
+            std::thread::spawn(move || {
+                runners::sync_installed_runners(&core_runners);
+            });
+
+            let mw = MainWindow::new(app_handle, Arc::clone(&core));
+            mw.window.present();
+            *state.borrow_mut() = Some((core, mw));
+        } else if let Some((_, ref mw)) = *state.borrow() {
+            mw.window.set_visible(true);
+            mw.window.present();
+        }
+
+        if let Some(ref iid) = launch_id {
+            if let Some((_, ref mw)) = *state.borrow() {
+                mw.focus_and_launch_install(iid);
+            }
+        }
+
+        gtk::glib::ExitCode::SUCCESS
+    });
+
+    adw_app.run()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::AppCore;
+    use crate::backend::utils::{
+        clean_game_display_title, default_install_paths, extract_authkey_from_content,
+        parse_env_vars, sanitize_cmd, sanitize_game_folder_name, update_steam_compat_config,
+    };
+    use crate::i18n;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn test_i18n_and_vars() {
+        i18n::set_language("en_US");
+        let locales = i18n::available_locales();
+        assert!(locales.iter().any(|(c, _)| c == "en_US"));
+        assert!(locales.iter().any(|(c, _)| c == "ru_RU"));
+        let msg = i18n::tr_vars(
+            "dialogs.runner_already_installed",
+            &[("runner_version", "proton-test")],
+        );
+        assert!(msg.contains("proton-test"));
+        assert_eq!(i18n::tr("gtk_ui.catalog_title"), "Game Catalog");
+
+        i18n::set_language("ru_RU");
+        let banner = i18n::tr("app.update_available_banner");
+        assert!(!banner.is_empty());
+        assert_eq!(i18n::tr("gtk_ui.catalog_title"), "Каталог игр");
+        assert_ne!(i18n::tr("game_button.play"), "game_button.play");
+        i18n::set_language("en_US");
+    }
+
+    #[test]
+    fn test_game_folder_naming_and_paths() {
+        assert_eq!(
+            sanitize_game_folder_name("GenshinImpact (Global)"),
+            "Genshin Impact"
+        );
+        assert_eq!(
+            sanitize_game_folder_name("Honkai: StarRail (Global)"),
+            "Honkai Star Rail"
+        );
+        assert_eq!(sanitize_game_folder_name("Arknights (Global)"), "Arknights");
+        assert_eq!(
+            sanitize_game_folder_name("ZenlessZoneZero (Global)"),
+            "Zenless Zone Zero"
+        );
+        assert_eq!(
+            clean_game_display_title("GenshinImpact 7.2.0 (Global)", "7.2.0"),
+            "Genshin Impact"
+        );
+        let (gd, pd) = default_install_paths(
+            Path::new("/tmp/nonexistent-games-root"),
+            "WutheringWaves (Global)",
+            &[],
+        );
+        assert_eq!(gd, Path::new("/tmp/nonexistent-games-root/Wuthering Waves/game"));
+        assert_eq!(pd, Path::new("/tmp/nonexistent-games-root/Wuthering Waves/prefix"));
+    }
+
+    #[test]
+    fn test_backend_command_helpers() {
+        let envs = parse_env_vars("DXVK_HUD=fps;PROTON_ENABLE_WAYLAND=1;BADLINE");
+        assert_eq!(
+            envs,
+            vec![
+                ("DXVK_HUD".to_string(), "fps".to_string()),
+                ("PROTON_ENABLE_WAYLAND".to_string(), "1".to_string()),
+            ]
+        );
+        assert_eq!(
+            sanitize_cmd("FOO=bar MANGOHUD=1 gamemoderun %command%"),
+            "gamemoderun %command%"
+        );
+        let cfg = update_steam_compat_config(vec!["seccomp", "cmdlineappend:--test"]);
+        assert!(cfg.contains("seccomp"));
+        assert!(extract_authkey_from_content(
+            "noise https://sdk.hoyoverse.com/webview_gacha?authkey=ABCDEF1234567890&foo=bar\""
+        )
+        .as_deref()
+            == Some("ABCDEF1234567890"));
+    }
+
+    #[test]
+    fn test_open_copy_of_flatpak_storage_db_and_manifests() {
+        let flatpak_dir = dirs::home_dir()
+            .unwrap()
+            .join(".var/app/app.twintaillauncher.ttl/data/twintaillauncher");
+        let src_db = flatpak_dir.join("storage.db");
+        if !src_db.exists() {
+            return;
+        }
+        let temp_dir = PathBuf::from(format!("/tmp/ttl-gtk-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).unwrap();
+        fs::copy(&src_db, temp_dir.join("storage.db")).unwrap();
+
+        // Point manifests symlink or copy empty manifests just to verify DB open + migration cleanly
+        let src_manifests = flatpak_dir.join("manifests");
+        if src_manifests.exists() {
+            let _ = std::os::unix::fs::symlink(&src_manifests, temp_dir.join("manifests"));
+        }
+
+        let core = AppCore::init(temp_dir.clone()).expect("AppCore::init on DB copy failed");
+        let settings = core.get_settings().expect("Settings missing");
+        assert!(!settings.default_game_path.is_empty());
+        let installs = core.get_installs();
+        assert!(!installs.is_empty(), "Expected existing Flatpak installs to be loaded");
+
+        let catalog = core.get_game_catalog();
+        assert!(
+            !catalog.is_empty(),
+            "Expected game manifests to load alongside copied storage.db"
+        );
+        let runners = core.get_compatibility_manifests(None);
+        assert!(!runners.is_empty());
+
+        // Empty `{}` preload in manifests must not advertise preload availability
+        let inst0 = &installs[0];
+        let gm0 = core
+            .get_game_manifest_by_id(&inst0.manifest_id)
+            .expect("manifest missing");
+        assert!(!crate::backend::downloader::is_preload_available(inst0, &gm0));
+        assert!(crate::backend::downloader::enqueue_game_preload(&core, &inst0.id).is_err());
+
+        // Regression test: queue actions on the GTK main thread must never deadlock with UI QueueStateChanged handlers
+        let queue = crate::backend::download_queue::start_download_queue_worker(
+            std::sync::Arc::clone(&core),
+            1,
+            crate::backend::downloader::run_queued_job,
+        );
+        *core.downloads.queue.lock().unwrap() = Some(queue.clone());
+        let iid = inst0.id.clone();
+
+        if gtk4::init().is_ok() && libadwaita::init().is_ok() {
+            let dv = crate::ui::downloads_view::DownloadsView::new(std::sync::Arc::clone(&core));
+            let rv = crate::ui::runners_view::RunnersView::new(std::sync::Arc::clone(&core));
+            let gv = crate::ui::game_view::GameView::new(std::sync::Arc::clone(&core), || {});
+            gv.set_install(Some(iid));
+            let dv2 = dv.clone();
+            let rv2 = rv.clone();
+            let gv2 = gv.clone();
+            let handled = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let handled_c = std::sync::Arc::clone(&handled);
+            crate::app::register_ui_listener(move |ev| {
+                if let crate::app::UiEvent::QueueStateChanged(st) = ev {
+                    dv2.set_queue_state(st.clone());
+                    gv2.set_queue_state(st.clone());
+                    rv2.refresh_with_queue_state(Some(st));
+                    handled_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            });
+            queue.set_paused(true);
+            queue.set_paused(false);
+            let ctx = gtk4::glib::MainContext::default();
+            for _ in 0..20 {
+                while ctx.iteration(false) {}
+                if handled.load(std::sync::atomic::Ordering::SeqCst) >= 2 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(handled.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+        }
+
+        core.block_on(core.db.close());
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+}
