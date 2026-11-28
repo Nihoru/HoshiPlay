@@ -88,6 +88,16 @@ pub fn native_data_dir() -> PathBuf {
                 .unwrap_or_else(|| PathBuf::from("/tmp"))
                 .join(".local/share")
         })
+        .join("hoshiplay")
+}
+
+pub fn legacy_native_data_dir() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| {
+            dirs::home_dir()
+                .unwrap_or_else(|| PathBuf::from("/tmp"))
+                .join(".local/share")
+        })
         .join("twintaillauncher")
 }
 
@@ -164,27 +174,37 @@ pub fn resolve_data_dir(cli_override: Option<&str>) -> PathBuf {
 
     let flatpak = flatpak_data_dir();
     let native = native_data_dir();
+    let legacy_native = legacy_native_data_dir();
+
+    let native_db = native.join("storage.db");
+    if native_db.exists() {
+        return native;
+    }
 
     let flatpak_db = flatpak.join("storage.db");
-    let native_db = native.join("storage.db");
+    let legacy_db = legacy_native.join("storage.db");
 
     if flatpak_db.exists() {
         let flatpak_real = dir_has_real_content(&flatpak);
-        let native_real = dir_has_real_content(&native);
-        if flatpak_real && !native_real {
+        let legacy_real = dir_has_real_content(&legacy_native);
+        if flatpak_real && !legacy_real {
             return flatpak;
         }
-        if !native_db.exists() {
+        if !legacy_db.exists() {
             return flatpak;
         }
-        // If both exist, prefer the one with newer storage.db mtime
         let f_mod = fs::metadata(&flatpak_db).and_then(|m| m.modified()).ok();
-        let n_mod = fs::metadata(&native_db).and_then(|m| m.modified()).ok();
-        if let (Some(fm), Some(nm)) = (f_mod, n_mod) {
-            if fm > nm {
+        let l_mod = fs::metadata(&legacy_db).and_then(|m| m.modified()).ok();
+        if let (Some(fm), Some(lm)) = (f_mod, l_mod) {
+            if fm > lm {
                 return flatpak;
             }
         }
+        return legacy_native;
+    }
+
+    if legacy_db.exists() {
+        return legacy_native;
     }
 
     native
