@@ -274,13 +274,15 @@ pub fn add_shortcut(app: &AppCore, install_id: &str, shortcut_type: &str) {
         "steam" => {
             let flatpak_steam = home.join(".var/app/com.valvesoftware.Steam/data/Steam/userdata");
             let normal_steam = resolve_normal_steam_userdata(&home);
-            let Some(gm) = app.get_game_manifest_by_id(&install.manifest_id) else {
-                return;
-            };
+            let gm = app.get_game_manifest_by_id(&install.manifest_id);
+            let exe_key = gm
+                .as_ref()
+                .map(|g| g.paths.exe_filename.as_str())
+                .unwrap_or(&install.custom_exe);
             let launchargs = format!("--install={}", install.id);
             let shortcut = Shortcut {
                 order: "",
-                app_id: calculate_app_id(&gm.paths.exe_filename, &install.name),
+                app_id: calculate_app_id(exe_key, &install.name),
                 app_name: &install.name,
                 exe: &exe_str,
                 start_dir: &install.directory,
@@ -546,32 +548,28 @@ pub fn open_folder(
         }
         "install" => {
             if let Some(i) = app.get_install(install_id) {
-                if let Some(gm) = app.get_game_manifest_by_id(&i.manifest_id) {
-                    let fp = Path::new(&i.directory).join(&gm.paths.exe_filename);
-                    let target = if fp.exists() {
-                        fp
-                    } else {
-                        PathBuf::from(&i.directory)
-                    };
-                    if target.exists() {
-                        if !reveal_item_in_dir(&target) {
-                            app.show_dialog(
-                                "error",
-                                crate::config::APP_NAME,
-                                "dialogs.directory_open_failed",
-                                None,
-                                None,
-                            );
-                        }
-                    } else {
+                let gm = app.get_game_manifest_by_id(&i.manifest_id);
+                let target = crate::backend::launch::resolve_install_exe_path(&i, gm.as_ref())
+                    .filter(|p| p.exists())
+                    .unwrap_or_else(|| PathBuf::from(&i.directory));
+                if target.exists() {
+                    if !reveal_item_in_dir(&target) {
                         app.show_dialog(
                             "error",
                             crate::config::APP_NAME,
-                            "dialogs.game_dir_open_failed",
+                            "dialogs.directory_open_failed",
                             None,
                             None,
                         );
                     }
+                } else {
+                    app.show_dialog(
+                        "error",
+                        crate::config::APP_NAME,
+                        "dialogs.game_dir_open_failed",
+                        None,
+                        None,
+                    );
                 }
             }
         }
@@ -665,7 +663,27 @@ pub fn open_folder(
         }
         "engine_log" => {
             if let Some(i) = app.get_install(install_id) {
-                if let Some(gm) = app.get_game_manifest_by_id(&i.manifest_id) {
+                let Some(gm) = app.get_game_manifest_by_id(&i.manifest_id) else {
+                    let prefix_app_data = PathBuf::from(&i.runner_prefix).join("pfx/drive_c/users/steamuser/AppData/LocalLow");
+                    let target = if prefix_app_data.exists() {
+                        prefix_app_data
+                    } else {
+                        PathBuf::from(&i.directory)
+                    };
+                    if target.exists() {
+                        let _ = reveal_item_in_dir(&target);
+                    } else {
+                        app.show_dialog(
+                            "error",
+                            crate::config::APP_NAME,
+                            "dialogs.engine_log_dir_open_failed",
+                            None,
+                            None,
+                        );
+                    }
+                    return;
+                };
+                {
                     let game_dir = PathBuf::from(&i.directory);
                     let prefix = PathBuf::from(&i.runner_prefix);
                     if prefix.join("pfx/").exists() || gm.biz == "wuwa_global" {

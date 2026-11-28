@@ -7,14 +7,13 @@ use crate::models::{ActionButtonType, GameManifest, GameRunStatus, LauncherInsta
 use crate::ui::game_settings_dialog::present_game_settings_dialog;
 use crate::ui::{
     format_eta, format_last_played, format_playtime, format_speed, load_image_from_url,
-    load_picture_from_url, show_confirm,
+    load_picture_from_url, show_alert, show_confirm,
 };
 use gtk4 as gtk;
 use gtk::{gio, prelude::*};
 use libadwaita as adw;
 use adw::prelude::*;
 use std::cell::{Cell, RefCell};
-use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -928,9 +927,14 @@ impl GameView {
                 .build(),
         );
         if !inst.runner_version.is_empty() && inst.runner_version != "none" {
+            let runner_chip = if inst.runner_version == "native" {
+                i18n::tr("gtk_ui.custom_mode_native")
+            } else {
+                inst.runner_version.clone()
+            };
             self.chips_box.append(
                 &gtk::Label::builder()
-                    .label(&inst.runner_version)
+                    .label(&runner_chip)
                     .css_classes(["meta-chip"])
                     .build(),
             );
@@ -953,7 +957,9 @@ impl GameView {
         }
 
         self.dir_row.set_subtitle(&inst.directory);
-        let runner_sub = if inst.runner_version.is_empty() || inst.runner_version == "none" {
+        let runner_sub = if inst.runner_version == "native" {
+            i18n::tr("gtk_ui.custom_mode_native")
+        } else if inst.runner_version.is_empty() || inst.runner_version == "none" {
             i18n::tr("gtk_ui.none_configured")
         } else {
             format!(
@@ -1020,15 +1026,8 @@ impl GameView {
             .map(|q| q.paused_jobs.iter().any(|r| r.install_id == iid))
             .unwrap_or(false);
 
-        let exe_missing = gm
-            .as_ref()
-            .map(|g| {
-                g.paths.exe_filename.is_empty()
-                    || !Path::new(&inst.directory)
-                        .join(&g.paths.exe_filename)
-                        .exists()
-            })
-            .unwrap_or(false);
+        let exe_missing = launch::resolve_install_exe_path(&inst, gm.as_ref())
+            .is_none_or(|p| !p.exists());
 
         let update_available = gm
             .as_ref()
@@ -1044,7 +1043,7 @@ impl GameView {
             ActionButtonType::Queued
         } else if is_paused_job || rs.downloading || rs.updating || rs.repairing {
             ActionButtonType::Resume
-        } else if !downloader::validate_path_exists(&inst.directory) || exe_missing {
+        } else if gm.is_some() && (!downloader::validate_path_exists(&inst.directory) || exe_missing) {
             ActionButtonType::Download
         } else if update_available {
             ActionButtonType::Update
@@ -1138,6 +1137,11 @@ impl GameView {
             self.preload_btn.set_visible(false);
         }
 
+        if let Some(a) = self.action_group.lookup_action("repair") {
+            let _ = a
+                .downcast_ref::<gio::SimpleAction>()
+                .map(|sa| sa.set_enabled(gm.is_some()));
+        }
         if let Some(a) = self.action_group.lookup_action("force_play") {
             let _ = a
                 .downcast_ref::<gio::SimpleAction>()
@@ -1289,16 +1293,18 @@ impl GameView {
             return;
         }
 
-        let exe_missing = gm
-            .as_ref()
-            .map(|g| {
-                g.paths.exe_filename.is_empty()
-                    || !Path::new(&inst.directory)
-                        .join(&g.paths.exe_filename)
-                        .exists()
-            })
-            .unwrap_or(false);
-        if !downloader::validate_path_exists(&inst.directory) || exe_missing {
+        let exe_missing = launch::resolve_install_exe_path(&inst, gm.as_ref())
+            .is_none_or(|p| !p.exists());
+        if gm.is_none() && exe_missing {
+            show_alert(
+                &self.widget,
+                &inst.name,
+                &i18n::tr("gtk_ui.custom_exe_missing_msg"),
+                &i18n::tr("dialogs.buttons.ok"),
+            );
+            return;
+        }
+        if gm.is_some() && (!downloader::validate_path_exists(&inst.directory) || exe_missing) {
             let biz = gm.as_ref().map(|g| g.biz.clone()).unwrap_or_default();
             let _ = downloader::enqueue_game_download(
                 &self.app,

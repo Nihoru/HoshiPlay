@@ -1830,6 +1830,7 @@ pub fn remove_install(app: &AppCore, install_id: &str, wipe_dir: bool) -> bool {
         .block_on(app.db.delete_installation_by_id(install_id))
         .unwrap_or(false);
     if ok {
+        crate::ui::remove_custom_assets(&app.data_dir, install_id);
         app.emit(UiEvent::InstallsChanged);
     }
     ok

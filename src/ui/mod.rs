@@ -1,5 +1,6 @@
 pub mod catalog_view;
 pub mod cover_picture;
+pub mod custom_game_dialog;
 pub mod downloads_view;
 pub mod game_settings_dialog;
 pub mod game_view;
@@ -128,6 +129,109 @@ where
             }
         }
     });
+}
+
+pub fn pick_image_file<F>(
+    parent: Option<&gtk::Window>,
+    title: &str,
+    initial: Option<&str>,
+    on_selected: F,
+) where
+    F: FnOnce(String) + 'static,
+{
+    let img_filter = gtk::FileFilter::new();
+    img_filter.set_name(Some("Images (PNG, JPG, WebP, SVG, ICO)"));
+    img_filter.add_mime_type("image/*");
+    for pat in ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.ico", "*.svg", "*.gif"] {
+        img_filter.add_pattern(pat);
+    }
+    let all_filter = gtk::FileFilter::new();
+    all_filter.set_name(Some("All files"));
+    all_filter.add_pattern("*");
+
+    let filters = gio::ListStore::new::<gtk::FileFilter>();
+    filters.append(&img_filter);
+    filters.append(&all_filter);
+
+    let dialog = gtk::FileDialog::builder()
+        .title(title)
+        .modal(true)
+        .filters(&filters)
+        .default_filter(&img_filter)
+        .build();
+    if let Some(init) = initial {
+        let p = Path::new(init);
+        let dir = if p.is_file() {
+            p.parent().unwrap_or(p)
+        } else {
+            p
+        };
+        if dir.exists() {
+            dialog.set_initial_folder(Some(&gio::File::for_path(dir)));
+        }
+    }
+    dialog.open(parent, gio::Cancellable::NONE, move |res| {
+        if let Ok(file) = res {
+            if let Some(path) = file.path() {
+                on_selected(path.to_string_lossy().to_string());
+            }
+        }
+    });
+}
+
+pub fn persist_custom_asset(
+    data_dir: &Path,
+    install_id: &str,
+    kind: &str,
+    src_path: &str,
+) -> String {
+    let trimmed = src_path.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return trimmed.to_string();
+    }
+    let src = Path::new(trimmed);
+    if !src.is_file() {
+        return trimmed.to_string();
+    }
+    let assets_dir = data_dir.join("custom_assets");
+    if std::fs::create_dir_all(&assets_dir).is_err() {
+        return trimmed.to_string();
+    }
+    let prefix = format!("{install_id}_{kind}.");
+    if let Ok(rd) = std::fs::read_dir(&assets_dir) {
+        for entry in rd.flatten() {
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with(&prefix) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| !e.is_empty())
+        .unwrap_or("img");
+    let dest = assets_dir.join(format!("{install_id}_{kind}.{ext}"));
+    if std::fs::copy(src, &dest).is_ok() {
+        dest.to_string_lossy().to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn remove_custom_assets(data_dir: &Path, install_id: &str) {
+    let assets_dir = data_dir.join("custom_assets");
+    let prefix = format!("{install_id}_");
+    if let Ok(rd) = std::fs::read_dir(&assets_dir) {
+        for entry in rd.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
 }
 
 pub fn show_alert(parent: &impl IsA<gtk::Widget>, title: &str, body: &str, ok_label: &str) {

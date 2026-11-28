@@ -5,6 +5,7 @@ use crate::config::{APP_ID, APP_NAME};
 use crate::i18n;
 use crate::models::LauncherInstall;
 use crate::ui::catalog_view::CatalogView;
+use crate::ui::custom_game_dialog::present_add_game_dialog;
 use crate::ui::downloads_view::DownloadsView;
 use crate::ui::game_settings_dialog::present_game_settings_dialog;
 use crate::ui::game_view::GameView;
@@ -74,6 +75,7 @@ impl MainWindow {
         let add_game_btn = gtk::Button::builder()
             .icon_name("list-add-symbolic")
             .tooltip_text(&i18n::tr("gtk_ui.add_game_tooltip"))
+            .focus_on_click(false)
             .build();
 
         let side_menu = build_side_menu_model();
@@ -337,7 +339,23 @@ impl MainWindow {
         {
             let mw = Rc::clone(self);
             add_game_btn.connect_clicked(move |_| {
-                mw.switch_nav_page("catalog", &i18n::tr("gtk_ui.catalog_title"), 0);
+                let mw_created = Rc::clone(&mw);
+                let mw_catalog = Rc::clone(&mw);
+                present_add_game_dialog(
+                    &mw.window,
+                    Arc::clone(&mw.app),
+                    move |new_id| {
+                        mw_created.populate_sidebar_games();
+                        mw_created.select_install(&new_id);
+                    },
+                    move || {
+                        mw_catalog.switch_nav_page(
+                            "catalog",
+                            &i18n::tr("gtk_ui.catalog_title"),
+                            0,
+                        );
+                    },
+                );
             });
         }
 

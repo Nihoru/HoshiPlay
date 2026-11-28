@@ -1,16 +1,16 @@
 use crate::config::{APP_NAME, APP_VERSION};
-use crate::models::{GameManifest, LauncherInstall};
+use crate::models::LauncherInstall;
 use rpcdiscord::{DiscordIpc, DiscordIpcClient, activity};
 
 const CLIENT_ID: &str = "1472729008675491872";
 
-pub fn init(install: &LauncherInstall, gm: &GameManifest) -> Option<DiscordIpcClient> {
+pub fn init(install: &LauncherInstall, biz: &str) -> Option<DiscordIpcClient> {
     let mut client = DiscordIpcClient::new(CLIENT_ID).ok()?;
     if client.connect().is_err() {
         return None;
     }
 
-    let icon_key = match gm.biz.as_str() {
+    let icon_key = match biz {
         "hk4e_global" => "hk4e_icon",
         "hkrpg_global" => "hkrpg_icon",
         "nap_global" => "nap_icon",

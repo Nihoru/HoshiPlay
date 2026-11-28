@@ -3,6 +3,7 @@ use crate::backend::utils::clean_game_display_title;
 use crate::i18n;
 use crate::models::GameCatalogEntry;
 use crate::ui::cover_picture::CoverPicture;
+use crate::ui::custom_game_dialog::present_add_game_dialog;
 use crate::ui::install_dialog::{present_install_dialog, present_install_dialog_with_locate};
 use crate::ui::repo_dialog::present_repo_dialog;
 use crate::ui::{load_cover_from_url, load_image_from_url};
@@ -27,6 +28,7 @@ pub struct CatalogView {
     title_lbl: gtk::Label,
     subtitle_lbl: gtk::Label,
     search_entry: gtk::SearchEntry,
+    add_custom_btn: gtk::Button,
     repo_btn: gtk::Button,
     btn_all: gtk::ToggleButton,
     btn_installed: gtk::ToggleButton,
@@ -103,12 +105,18 @@ impl CatalogView {
             .width_request(210)
             .valign(gtk::Align::Center)
             .build();
+        let add_custom_btn = gtk::Button::builder()
+            .icon_name("list-add-symbolic")
+            .tooltip_text(&i18n::tr("gtk_ui.add_custom_game_title"))
+            .valign(gtk::Align::Center)
+            .build();
         let repo_btn = gtk::Button::builder()
             .icon_name("folder-remote-symbolic")
             .tooltip_text(&i18n::tr("repo_manager.title"))
             .valign(gtk::Align::Center)
             .build();
         top_bar.append(&search_entry);
+        top_bar.append(&add_custom_btn);
         top_bar.append(&repo_btn);
         root.append(&top_bar);
 
@@ -166,6 +174,7 @@ impl CatalogView {
             title_lbl,
             subtitle_lbl,
             search_entry: search_entry.clone(),
+            add_custom_btn: add_custom_btn.clone(),
             repo_btn: repo_btn.clone(),
             btn_all: btn_all.clone(),
             btn_installed: btn_installed.clone(),
@@ -173,7 +182,7 @@ impl CatalogView {
             filter,
             flow_box,
             empty_status,
-            on_installed,
+            on_installed: Rc::clone(&on_installed),
             on_open_existing,
         };
 
@@ -209,6 +218,15 @@ impl CatalogView {
             });
         }
         {
+            let app_c = Arc::clone(&app);
+            let w = outer.clone();
+            let on_inst = Rc::clone(&on_installed);
+            add_custom_btn.connect_clicked(move |_| {
+                let cb = Rc::clone(&on_inst);
+                present_add_game_dialog(&w, Arc::clone(&app_c), move |iid| cb(iid), || {});
+            });
+        }
+        {
             let app_r = Arc::clone(&app);
             let w = outer;
             repo_btn.connect_clicked(move |_| {
@@ -225,6 +243,8 @@ impl CatalogView {
         self.subtitle_lbl.set_label(&i18n::tr("gtk_ui.catalog_subtitle"));
         self.search_entry
             .set_placeholder_text(Some(&i18n::tr("gtk_ui.search_games")));
+        self.add_custom_btn
+            .set_tooltip_text(Some(&i18n::tr("gtk_ui.add_custom_game_title")));
         self.repo_btn
             .set_tooltip_text(Some(&i18n::tr("repo_manager.title")));
         self.btn_all.set_label(&i18n::tr("gtk_ui.filter_all"));

@@ -299,7 +299,9 @@ impl AppCore {
         let db_manifests = self.block_on(async {
             let mut all = Vec::new();
             for repo in self.db.get_repositories().await {
-                all.extend(self.db.get_manifests_by_repository_id(&repo.id).await);
+                if repo.id != crate::models::CUSTOM_REPO_ID {
+                    all.extend(self.db.get_manifests_by_repository_id(&repo.id).await);
+                }
             }
             all
         });
@@ -506,7 +508,8 @@ impl AppCore {
             if let Some(gs) = app.get_settings() {
                 if gs.third_party_repo_updates != 0 {
                     for repo in app.db.get_repositories().await {
-                        if repo.github_id != "TwintailTeam/game-manifests"
+                        if repo.id != crate::models::CUSTOM_REPO_ID
+                            && repo.github_id != "TwintailTeam/game-manifests"
                             && repo.github_id != "TwintailTeam/runner-manifests"
                         {
                             let rp = manifests_dir.join(&repo.github_id);

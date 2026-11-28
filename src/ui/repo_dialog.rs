@@ -91,6 +91,9 @@ pub fn present_repo_dialog(parent: &impl IsA<gtk::Widget>, app: Arc<AppCore>) {
         }
         let repos = app_pop.block_on(app_pop.db.get_repositories());
         for r in repos {
+            if r.id == crate::models::CUSTOM_REPO_ID {
+                continue;
+            }
             let manifests = app_pop.block_on(app_pop.db.get_manifests_by_repository_id(&r.id));
             let is_official = r.github_id == "TwintailTeam/game-manifests"
                 || r.github_id == "TwintailTeam/runner-manifests";

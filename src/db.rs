@@ -264,6 +264,12 @@ impl Database {
                 sql: r#"ALTER TABLE install ADD COLUMN gamescope_args TEXT DEFAULT '' NOT NULL;"#,
                 kind: MigrationKind::Up,
             },
+            Migration {
+                version: 35,
+                description: "alter_install_table_custom_exe",
+                sql: r#"ALTER TABLE install ADD COLUMN custom_exe TEXT DEFAULT '' NOT NULL;"#,
+                kind: MigrationKind::Up,
+            },
         ];
 
         let pool = Pool::<Sqlite>::connect(conn_url.to_str().unwrap_or_default()).await?;
@@ -548,7 +554,70 @@ impl Database {
             graphics_api: r.get("graphics_api"),
             use_gamescope: r.get("use_gamescope"),
             gamescope_args: r.get("gamescope_args"),
+            custom_exe: r.try_get("custom_exe").unwrap_or_default(),
         }
+    }
+
+    pub async fn ensure_custom_manifest_row(&self) -> Result<(), sqlx::Error> {
+        query("INSERT OR IGNORE INTO repository(id, github_id) VALUES ($1, $2)")
+            .bind(crate::models::CUSTOM_REPO_ID)
+            .bind("__local__/custom")
+            .execute(&self.pool)
+            .await?;
+        query("INSERT OR IGNORE INTO manifest(id, repository_id, display_name, filename, enabled) VALUES ($1, $2, $3, $4, $5)")
+            .bind(crate::models::CUSTOM_MANIFEST_ID)
+            .bind(crate::models::CUSTOM_REPO_ID)
+            .bind("Custom Games")
+            .bind("__custom__.json")
+            .bind(false)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_custom_installation(
+        &self,
+        id: &str,
+        name: &str,
+        version: &str,
+        directory: &str,
+        custom_exe: &str,
+        runner_path: &str,
+        runner_version: &str,
+        runner_prefix_path: &str,
+        game_icon: &str,
+        game_background: &str,
+        launch_args: &str,
+    ) -> Result<bool, sqlx::Error> {
+        self.ensure_custom_manifest_row().await?;
+        let max_order: i32 = query("SELECT COALESCE(MAX(sort_order), -1) as max_order FROM install")
+            .fetch_one(&self.pool)
+            .await?
+            .get("max_order");
+        let next_order = max_order + 1;
+
+        let res: SqliteQueryResult = query(
+            "INSERT INTO install(id, manifest_id, version, name, directory, runner_path, dxvk_path, runner_version, dxvk_version, game_icon, game_background, ignore_updates, skip_hash_check, use_xxmi, use_fps_unlock, env_vars, pre_launch_command, launch_command, fps_value, runner_prefix_path, launch_args, audio_langs, use_gamemode, use_mangohud, mangohud_config_path, region_code, xxmi_config, sort_order, steam_imported, graphics_api, custom_exe) VALUES ($1, $2, $3, $4, $5, $6, '', $7, '', $8, $9, 1, 1, 0, 0, '', '', '', '', $10, $11, '', 0, 0, '', '', $12, $13, 0, '', $14)",
+        )
+        .bind(id)
+        .bind(crate::models::CUSTOM_MANIFEST_ID)
+        .bind(version)
+        .bind(name)
+        .bind(directory)
+        .bind(runner_path)
+        .bind(runner_version)
+        .bind(game_icon)
+        .bind(game_background)
+        .bind(runner_prefix_path)
+        .bind(launch_args)
+        .bind(Json(XXMISettings::default()))
+        .bind(next_order)
+        .bind(custom_exe)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(res.rows_affected() >= 1)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -675,8 +744,11 @@ impl Database {
 
     pub async fn update_install_string(&self, id: &str, col: &str, val: &str) {
         let sql = match col {
+            "name" => "UPDATE install SET 'name' = $1 WHERE id = $2",
             "directory" => "UPDATE install SET 'directory' = $1 WHERE id = $2",
+            "game_icon" => "UPDATE install SET 'game_icon' = $1 WHERE id = $2",
             "game_background" => "UPDATE install SET 'game_background' = $1 WHERE id = $2",
+            "custom_exe" => "UPDATE install SET 'custom_exe' = $1 WHERE id = $2",
             "runner_path" => "UPDATE install SET 'runner_path' = $1 WHERE id = $2",
             "dxvk_path" => "UPDATE install SET 'dxvk_path' = $1 WHERE id = $2",
             "fps_value" => "UPDATE install SET 'fps_value' = $1 WHERE id = $2",

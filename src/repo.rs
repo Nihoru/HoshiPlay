@@ -560,6 +560,9 @@ pub async fn load_manifests(
     let game_keys = loaders.game.read().unwrap().clone();
     let runner_keys = loaders.runner.read().unwrap().clone();
     for repo in repos {
+        if repo.id == crate::models::CUSTOM_REPO_ID {
+            continue;
+        }
         for m in db.get_manifests_by_repository_id(&repo.id).await {
             let loaded = game_keys.contains_key(&m.filename) || runner_keys.contains_key(&m.filename);
             if !loaded && m.enabled {

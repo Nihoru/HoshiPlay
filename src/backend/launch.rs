@@ -79,14 +79,52 @@ fn is_process_running(process_name: &str) -> bool {
     find_running_process_match(&[process_name]).is_some()
 }
 
+pub fn is_native_runner(install: &LauncherInstall) -> bool {
+    matches!(install.runner_version.trim(), "" | "none" | "native")
+}
+
+pub fn resolve_install_exe_path(
+    install: &LauncherInstall,
+    gm: Option<&GameManifest>,
+) -> Option<std::path::PathBuf> {
+    if let Some(g) = gm {
+        if g.paths.exe_filename.trim().is_empty() {
+            None
+        } else {
+            Some(Path::new(&install.directory).join(&g.paths.exe_filename))
+        }
+    } else {
+        let raw = install.custom_exe.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let p = Path::new(raw);
+        if p.is_absolute() {
+            Some(p.to_path_buf())
+        } else if !install.directory.trim().is_empty() {
+            Some(Path::new(&install.directory).join(p))
+        } else {
+            Some(p.to_path_buf())
+        }
+    }
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\"'\"'"))
+}
+
 pub fn check_game_running(app: &AppCore, id: &str) -> GameRunStatus {
     let Some(install) = app.get_install(id) else {
         return GameRunStatus::Idle;
     };
-    let Some(manifest) = app.get_game_manifest_by_id(&install.manifest_id) else {
+    let gm = app.get_game_manifest_by_id(&install.manifest_id);
+    let Some(exe_path) = resolve_install_exe_path(&install, gm.as_ref()) else {
         return GameRunStatus::Idle;
     };
-    let exe_name = manifest.paths.exe_filename.split('/').last().unwrap_or("");
+    let exe_name = exe_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
     let exe_stem = exe_name.split('.').next().unwrap_or(exe_name);
     let exe_prefix: String = exe_stem.chars().take(15).collect();
     let exe_check = if exe_stem.chars().count() > 15 {
@@ -110,9 +148,12 @@ pub fn game_launch(app: &Arc<AppCore>, id: &str) -> bool {
     let Some(global_settings) = app.get_settings() else {
         return false;
     };
-    let Some(gm) = app.get_game_manifest_by_id(&install.manifest_id) else {
+    let gm = app.get_game_manifest_by_id(&install.manifest_id);
+    if gm.is_none() && resolve_install_exe_path(&install, None).is_none() {
+        log::warn!("Custom installation {} has no executable configured", install.id);
+        app.show_dialog("error", crate::config::APP_NAME, "dialogs.install_not_found", None, None);
         return false;
-    };
+    }
 
     log::info!("Launching game \"{}\" ({})", install.name, install.id);
     let app_clone = Arc::clone(app);
@@ -126,13 +167,13 @@ pub fn kill_game(app: &AppCore, id: &str) -> bool {
     let Some(install) = app.get_install(id) else {
         return false;
     };
-    let Some(gm) = app.get_game_manifest_by_id(&install.manifest_id) else {
-        return false;
-    };
-    let exe_name = gm.paths.exe_filename.split('/').last().unwrap_or("");
-    let exe_stem = exe_name.split('.').next().unwrap_or(exe_name);
-    if !exe_stem.is_empty() {
-        let _ = Command::new("pkill").args(["-f", exe_stem]).status();
+    let gm = app.get_game_manifest_by_id(&install.manifest_id);
+    if let Some(exe_path) = resolve_install_exe_path(&install, gm.as_ref()) {
+        let exe_name = exe_path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        let exe_stem = exe_name.split('.').next().unwrap_or(exe_name);
+        if !exe_stem.is_empty() {
+            let _ = Command::new("pkill").args(["-f", exe_stem]).status();
+        }
     }
     if install.use_xxmi && is_process_running("3dmloader.exe") {
         let _ = Command::new("pkill").args(["-f", "3dmloader.exe"]).status();
@@ -140,20 +181,22 @@ pub fn kill_game(app: &AppCore, id: &str) -> bool {
     if install.use_fps_unlock && is_process_running("keqing_unlock.exe") {
         let _ = Command::new("pkill").args(["-f", "keqing_unlock.exe"]).status();
     }
-    let rm_file = runner_from_runner_version(&app.loaders, &install.runner_version).unwrap_or_default();
-    if let Some(rm) = app.get_compatibility(&rm_file) {
-        if !rm.paths.wine_server.is_empty() {
-            let ws = Path::new(&install.runner_path).join(&rm.paths.wine_server);
-            if ws.exists() {
-                let pfx = if Path::new(&install.runner_prefix).join("pfx").exists() {
-                    Path::new(&install.runner_prefix).join("pfx")
-                } else {
-                    Path::new(&install.runner_prefix).to_path_buf()
-                };
-                let _ = Command::new(ws)
-                    .arg("-k")
-                    .env("WINEPREFIX", pfx)
-                    .status();
+    if !is_native_runner(&install) {
+        let rm_file = runner_from_runner_version(&app.loaders, &install.runner_version).unwrap_or_default();
+        if let Some(rm) = app.get_compatibility(&rm_file) {
+            if !rm.paths.wine_server.is_empty() {
+                let ws = Path::new(&install.runner_path).join(&rm.paths.wine_server);
+                if ws.exists() {
+                    let pfx = if Path::new(&install.runner_prefix).join("pfx").exists() {
+                        Path::new(&install.runner_prefix).join("pfx")
+                    } else {
+                        Path::new(&install.runner_prefix).to_path_buf()
+                    };
+                    let _ = Command::new(ws)
+                        .arg("-k")
+                        .env("WINEPREFIX", pfx)
+                        .status();
+                }
             }
         }
     }
@@ -164,191 +207,248 @@ pub fn kill_game(app: &AppCore, id: &str) -> bool {
 pub fn launch(
     app: &Arc<AppCore>,
     install: LauncherInstall,
-    gm: GameManifest,
+    gm_opt: Option<GameManifest>,
     gs: GlobalSettings,
 ) -> bool {
-    let rm_file = runner_from_runner_version(&app.loaders, &install.runner_version).unwrap_or_default();
-    let Some(rm) = app.get_compatibility(&rm_file) else {
+    let biz = gm_opt
+        .as_ref()
+        .map(|g| g.biz.clone())
+        .unwrap_or_else(|| "custom".to_string());
+    let Some(exe_path) = resolve_install_exe_path(&install, gm_opt.as_ref()) else {
+        app.show_dialog("error", crate::config::APP_NAME, "dialogs.launch_cmd_failed", None, Some(&[("install_name", &install.name)]));
         return false;
     };
-    let is_proton = rm.display_name.to_ascii_lowercase().contains("proton")
-        && (!rm.display_name.to_ascii_lowercase().contains("wine")
-            || rm.display_name.to_ascii_lowercase().contains("wineland"));
+    let exe_full_str = exe_path.to_string_lossy().to_string();
+    let exe = exe_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string();
+    let work_dir = if !install.directory.trim().is_empty() && Path::new(&install.directory).exists() {
+        install.directory.clone()
+    } else {
+        exe_path
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| install.directory.clone())
+    };
+    let dir = work_dir.clone();
 
-    let mut compat_config = update_steam_compat_config(vec![]);
-    let cpo = gm.extra.compat_overrides.clone();
-
-    let dir = install.directory.clone();
+    let is_native = gm_opt.is_none() && is_native_runner(&install);
     let prefixp = Path::new(&install.runner_prefix).to_path_buf();
     let prefix = install.runner_prefix.clone();
     let runnerp = Path::new(&gs.default_runner_path);
     let runnerpi = Path::new(&install.runner_path);
     let runner = install.runner_path.clone();
-    let game = gm.paths.exe_filename.clone();
-    let exe = gm
-        .paths
-        .exe_filename
-        .split('/')
-        .last()
-        .unwrap_or("")
-        .to_string();
-
-    let toolid = get_steam_tool_appid(runnerpi);
-    let steamrtpp = runnerp.join("steamrt").join(&toolid);
-    let steamrt_path = steamrtpp.to_string_lossy().to_string();
-    let steamrtp = steamrtpp.join("_v2-entry-point");
-    let steamrt = steamrtp.to_string_lossy().to_string();
-
-    let reaper = app.res_dir.join("reaper").to_string_lossy().to_string();
-    let suspend_start = app
-        .res_dir
-        .join("suspend_start.exe")
-        .to_string_lossy()
-        .to_string();
-    let games_launcher = app.data_dir.join("Games.exe").to_string_lossy().to_string();
     let appid = get_steam_appid();
 
-    // WuWa webview fix
-    if gm.biz == "wuwa_global" {
-        let flag = Path::new(&install.directory).join(
-            "Client/Binaries/Win64/ThirdParty/KrPcSdk_Global/KRSDKRes/KRSDKWebViewOSR/usebitmap.flag",
-        );
-        if !flag.exists() {
-            let _ = fs::write(&flag, "");
-        }
-    }
+    let cpo_opt = gm_opt.as_ref().map(|g| g.extra.compat_overrides.clone());
+    let stub_wintrust = cpo_opt.as_ref().is_some_and(|c| c.stub_wintrust);
+    let block_first_req = cpo_opt.as_ref().is_some_and(|c| c.block_first_req);
+    let disable_protonfixes = cpo_opt.as_ref().is_some_and(|c| c.disable_protonfixes);
+    let protonfixes_store = cpo_opt
+        .as_ref()
+        .map(|c| c.protonfixes_store.clone())
+        .unwrap_or_default();
+    let protonfixes_id = cpo_opt
+        .as_ref()
+        .map(|c| c.protonfixes_id.clone())
+        .unwrap_or_default();
+    let proton_compat_config = cpo_opt
+        .as_ref()
+        .map(|c| c.proton_compat_config.clone())
+        .unwrap_or_default();
+    let winetricks_verbs = cpo_opt
+        .as_ref()
+        .map(|c| c.winetricks_verbs.clone())
+        .unwrap_or_default();
 
-    // Endfield shim fetch
-    if gm.biz == "endfield_global" && !install.steam_imported && !Path::new(&games_launcher).exists()
-    {
-        let shim_dir = Path::new(&games_launcher).parent().unwrap().join(".hgshim");
-        let _ = fs::create_dir_all(&shim_dir);
-        let dl = app.block_on(fischl::download::Extras::download_extra_package(
-            "hgshim".to_string(),
-            "hgshim".to_string(),
+    let mut compat_config = update_steam_compat_config(vec![]);
+    let (is_proton, wine64, steamrt_path, steamrt, reaper, suspend_start, games_launcher) = if is_native {
+        (
             false,
-            false,
-            false,
-            shim_dir.to_string_lossy().to_string(),
-            |_current, _total| {},
-        )) && fs::rename(shim_dir.join("Games.exe"), &games_launcher).is_ok();
-        if dl {
-            let _ = fs::remove_dir_all(&shim_dir);
-        } else {
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        )
+    } else {
+        let rm_file = runner_from_runner_version(&app.loaders, &install.runner_version).unwrap_or_default();
+        let Some(rm) = app.get_compatibility(&rm_file) else {
+            return false;
+        };
+        let is_proton = rm.display_name.to_ascii_lowercase().contains("proton")
+            && (!rm.display_name.to_ascii_lowercase().contains("wine")
+                || rm.display_name.to_ascii_lowercase().contains("wineland"));
+
+        let game = gm_opt
+            .as_ref()
+            .map(|g| g.paths.exe_filename.clone())
+            .unwrap_or_default();
+        let _ = &game;
+
+        let toolid = get_steam_tool_appid(runnerpi);
+        let steamrtpp = runnerp.join("steamrt").join(&toolid);
+        let steamrt_path = steamrtpp.to_string_lossy().to_string();
+        let steamrtp = steamrtpp.join("_v2-entry-point");
+        let steamrt = steamrtp.to_string_lossy().to_string();
+
+        let reaper = app.res_dir.join("reaper").to_string_lossy().to_string();
+        let suspend_start = app
+            .res_dir
+            .join("suspend_start.exe")
+            .to_string_lossy()
+            .to_string();
+        let games_launcher = app.data_dir.join("Games.exe").to_string_lossy().to_string();
+
+        // WuWa webview fix
+        if biz == "wuwa_global" {
+            let flag = Path::new(&install.directory).join(
+                "Client/Binaries/Win64/ThirdParty/KrPcSdk_Global/KRSDKRes/KRSDKWebViewOSR/usebitmap.flag",
+            );
+            if !flag.exists() {
+                let _ = fs::write(&flag, "");
+            }
+        }
+
+        // Endfield shim fetch
+        if biz == "endfield_global" && !install.steam_imported && !Path::new(&games_launcher).exists()
+        {
+            let shim_dir = Path::new(&games_launcher).parent().unwrap().join(".hgshim");
+            let _ = fs::create_dir_all(&shim_dir);
+            let dl = app.block_on(fischl::download::Extras::download_extra_package(
+                "hgshim".to_string(),
+                "hgshim".to_string(),
+                false,
+                false,
+                false,
+                shim_dir.to_string_lossy().to_string(),
+                |_current, _total| {},
+            )) && fs::rename(shim_dir.join("Games.exe"), &games_launcher).is_ok();
+            if dl {
+                let _ = fs::remove_dir_all(&shim_dir);
+            } else {
+                app.show_dialog(
+                    "error",
+                    crate::config::APP_NAME,
+                    "dialogs.package_update_error",
+                    None,
+                    Some(&[("package_id", "Games.exe")]),
+                );
+                return false;
+            }
+        }
+
+        if is_proton && !steamrtp.exists() {
             app.show_dialog(
                 "error",
                 crate::config::APP_NAME,
-                "dialogs.package_update_error",
+                "dialogs.launch_steamrt_broken",
                 None,
-                Some(&[("package_id", "Games.exe")]),
+                Some(&[("install_name", &install.name)]),
             );
             return false;
         }
-    }
 
-    if !steamrtp.exists() {
-        app.show_dialog(
-            "error",
-            crate::config::APP_NAME,
-            "dialogs.launch_steamrt_broken",
-            None,
-            Some(&[("install_name", &install.name)]),
-        );
-        return false;
-    }
-
-    if install.use_xxmi
-        && (runnerpi
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .to_lowercase()
-            .contains("dw")
-            || get_steam_tool_name(runnerpi).to_lowercase().contains("dw"))
-    {
-        app.show_dialog(
-            "error",
-            crate::config::APP_NAME,
-            "dialogs.launch_cmd_failed",
-            None,
-            Some(&[("install_name", &install.name)]),
-        );
-        return false;
-    }
-
-    if !cpo.min_runner_versions.is_empty()
-        && is_runner_lower(&cpo.min_runner_versions, &install.runner_version)
-    {
-        let min_vers = cpo.min_runner_versions.join(", ");
-        app.show_dialog(
-            "warning",
-            crate::config::APP_NAME,
-            "dialogs.launch_runner_unsupported",
-            None,
-            Some(&[
-                ("install_name", &install.name),
-                ("runner_version", &install.runner_version),
-                ("min_runner_versions", &min_vers),
-            ]),
-        );
-        return false;
-    }
-
-    if cpo.override_runner.linux.enabled
-        && !cpo.override_runner.linux.runner_version.is_empty()
-        && !is_using_overriden_runner(&install.runner_version, &cpo.override_runner.linux.runner_version)
-    {
-        app.show_dialog(
-            "warning",
-            crate::config::APP_NAME,
-            "dialogs.launch_runner_version_required",
-            None,
-            Some(&[
-                ("install_name", &install.name),
-                ("runner_version", &install.runner_version),
-                ("required_runner", &cpo.override_runner.linux.runner_version),
-            ]),
-        );
-        return false;
-    }
-
-    if !prefixp.exists() {
-        if let Err(e) = fs::create_dir_all(&prefixp) {
-            let err_str = e.to_string();
+        if install.use_xxmi
+            && (runnerpi
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_lowercase()
+                .contains("dw")
+                || get_steam_tool_name(runnerpi).to_lowercase().contains("dw"))
+        {
             app.show_dialog(
-                "warning",
+                "error",
                 crate::config::APP_NAME,
-                "dialogs.prefix_reinit_failed",
+                "dialogs.launch_cmd_failed",
                 None,
-                Some(&[("error", &err_str)]),
+                Some(&[("install_name", &install.name)]),
             );
             return false;
         }
-    }
 
-    let wine64 = if rm.paths.wine64.is_empty() {
-        rm.paths.wine32.clone()
-    } else {
-        rm.paths.wine64.clone()
-    };
+        if let Some(ref cpo) = cpo_opt {
+            if !cpo.min_runner_versions.is_empty()
+                && is_runner_lower(&cpo.min_runner_versions, &install.runner_version)
+            {
+                let min_vers = cpo.min_runner_versions.join(", ");
+                app.show_dialog(
+                    "warning",
+                    crate::config::APP_NAME,
+                    "dialogs.launch_runner_unsupported",
+                    None,
+                    Some(&[
+                        ("install_name", &install.name),
+                        ("runner_version", &install.runner_version),
+                        ("min_runner_versions", &min_vers),
+                    ]),
+                );
+                return false;
+            }
 
-    if !prefixp.join("pfx").join("drive_c").exists() && !cpo.winetricks_verbs.is_empty() {
-        let handle = run_winetricks(
-            Arc::clone(app),
-            install.clone(),
-            steamrt.clone(),
-            reaper.clone(),
-            appid,
-            runner.clone(),
-            wine64.clone(),
-            prefix.clone(),
-            dir.clone(),
-            cpo.winetricks_verbs.clone(),
-        );
-        if !handle.join().unwrap_or(false) {
-            return false;
+            if cpo.override_runner.linux.enabled
+                && !cpo.override_runner.linux.runner_version.is_empty()
+                && !is_using_overriden_runner(&install.runner_version, &cpo.override_runner.linux.runner_version)
+            {
+                app.show_dialog(
+                    "warning",
+                    crate::config::APP_NAME,
+                    "dialogs.launch_runner_version_required",
+                    None,
+                    Some(&[
+                        ("install_name", &install.name),
+                        ("runner_version", &install.runner_version),
+                        ("required_runner", &cpo.override_runner.linux.runner_version),
+                    ]),
+                );
+                return false;
+            }
         }
-    }
+
+        if !prefixp.exists() {
+            if let Err(e) = fs::create_dir_all(&prefixp) {
+                let err_str = e.to_string();
+                app.show_dialog(
+                    "warning",
+                    crate::config::APP_NAME,
+                    "dialogs.prefix_reinit_failed",
+                    None,
+                    Some(&[("error", &err_str)]),
+                );
+                return false;
+            }
+        }
+
+        let wine64 = if rm.paths.wine64.is_empty() {
+            rm.paths.wine32.clone()
+        } else {
+            rm.paths.wine64.clone()
+        };
+
+        if !prefixp.join("pfx").join("drive_c").exists() && !winetricks_verbs.is_empty() {
+            let handle = run_winetricks(
+                Arc::clone(app),
+                install.clone(),
+                steamrt.clone(),
+                reaper.clone(),
+                appid,
+                runner.clone(),
+                wine64.clone(),
+                prefix.clone(),
+                dir.clone(),
+                winetricks_verbs.clone(),
+            );
+            if !handle.join().unwrap_or(false) {
+                return false;
+            }
+        }
+
+        (is_proton, wine64, steamrt_path, steamrt, reaper, suspend_start, games_launcher)
+    };
 
     if !install.pre_launch_command.is_empty() {
         let command = install
@@ -374,14 +474,14 @@ pub fn launch(
         cmd.env("STEAM_COMPAT_TOOL_PATHS", &runner);
         cmd.env("STEAM_COMPAT_SHADER_PATH", format!("{prefix}/shadercache"));
         cmd.env("WINEDLLOVERRIDES", "lsteamclient=d;KRSDKExternal.exe=d");
-        if cpo.disable_protonfixes {
+        if disable_protonfixes {
             cmd.env("PROTONFIXES_DISABLE", "1");
         }
-        if !cpo.protonfixes_store.is_empty() {
-            cmd.env("STORE", &cpo.protonfixes_store);
+        if !protonfixes_store.is_empty() {
+            cmd.env("STORE", &protonfixes_store);
         }
-        if !cpo.protonfixes_id.is_empty() {
-            cmd.env("UMU_ID", &cpo.protonfixes_id);
+        if !protonfixes_id.is_empty() {
+            cmd.env("UMU_ID", &protonfixes_id);
         }
         cmd.stdout(Stdio::inherit());
         cmd.stderr(Stdio::inherit());
@@ -433,81 +533,58 @@ pub fn launch(
     } else {
         "waitforexitandrun"
     };
-    let drive = if cpo.proton_compat_config.contains(&"gamedrive".to_string()) {
-        format!("s:\\{game}")
+    let drive = if proton_compat_config.contains(&"gamedrive".to_string()) {
+        let rel = gm_opt
+            .as_ref()
+            .map(|g| g.paths.exe_filename.as_str())
+            .unwrap_or(&exe);
+        format!("s:\\{rel}")
     } else {
-        format!("z:\\{dir}/{game}")
+        format!("z:\\{exe_full_str}")
     };
 
     let mut args = install.launch_args.clone();
     let xxmi_forced = install.use_xxmi
-        && (gm.biz == "wuwa_global" || gm.biz == "endfield_global" || gm.biz == "nap_global");
-    if install.use_xxmi && gm.biz == "wuwa_global" {
-        args = args
-            .split_whitespace()
-            .filter(|a| {
+        && (biz == "wuwa_global" || biz == "endfield_global" || biz == "nap_global");
+    if let Some(ref gm) = gm_opt {
+        if install.use_xxmi && (biz == "wuwa_global" || biz == "endfield_global" || biz == "nap_global") {
+            args = args
+                .split_whitespace()
+                .filter(|a| {
+                    gm.extra
+                        .graphics_api_options
+                        .options
+                        .iter()
+                        .all(|o| o.value.as_str() != *a)
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !args.is_empty() {
+                args.push(' ');
+            }
+            match biz.as_str() {
+                "wuwa_global" => args.push_str("-dx11 -krqlv=hd"),
+                "endfield_global" => args.push_str("-force-d3d11"),
+                "nap_global" => args.push_str("-use-d3d11"),
+                _ => {}
+            }
+        }
+        if gm.extra.switches.graphics_api
+            && !xxmi_forced
+            && !args.split_whitespace().any(|a| {
                 gm.extra
                     .graphics_api_options
                     .options
                     .iter()
-                    .all(|o| o.value.as_str() != *a)
+                    .any(|o| o.value.as_str() == a)
             })
-            .collect::<Vec<_>>()
-            .join(" ");
-        if !args.is_empty() {
-            args.push(' ');
+            && !install.graphics_api.is_empty()
+        {
+            if !args.is_empty() {
+                args.push(' ');
+            }
+            args.push_str(&install.graphics_api);
         }
-        args.push_str("-dx11 -krqlv=hd");
-    }
-    if install.use_xxmi && gm.biz == "endfield_global" {
-        args = args
-            .split_whitespace()
-            .filter(|a| {
-                gm.extra
-                    .graphics_api_options
-                    .options
-                    .iter()
-                    .all(|o| o.value.as_str() != *a)
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        if !args.is_empty() {
-            args.push(' ');
-        }
-        args.push_str("-force-d3d11");
-    }
-    if install.use_xxmi && gm.biz == "nap_global" {
-        args = args
-            .split_whitespace()
-            .filter(|a| {
-                gm.extra
-                    .graphics_api_options
-                    .options
-                    .iter()
-                    .all(|o| o.value.as_str() != *a)
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        if !args.is_empty() {
-            args.push(' ');
-        }
-        args.push_str("-use-d3d11");
-    }
-    if gm.extra.switches.graphics_api
-        && !xxmi_forced
-        && !args.split_whitespace().any(|a| {
-            gm.extra
-                .graphics_api_options
-                .options
-                .iter()
-                .any(|o| o.value.as_str() == a)
-        })
-        && !install.graphics_api.is_empty()
-    {
-        if !args.is_empty() {
-            args.push(' ');
-        }
-        args.push_str(&install.graphics_api);
     }
 
     let gamescope_ok = if install.use_gamescope && !install.gamescope_args.is_empty() {
@@ -548,8 +625,15 @@ pub fn launch(
         install.use_gamemode
     };
 
-    let default_command = if is_proton {
-        let steamrt_run = if gm.biz == "endfield_global" && !install.steam_imported {
+    let default_command = if is_native {
+        let exe_q = shell_quote(&exe_full_str);
+        if gamemode_ok {
+            format!("gamemoderun {exe_q} {args}")
+        } else {
+            format!("{exe_q} {args}")
+        }
+    } else if is_proton {
+        let steamrt_run = if biz == "endfield_global" && !install.steam_imported {
             format!(
                 "'{steamrt}' --verb={verb} -- '{reaper}' SteamLaunch AppId={appid} -- '{runner}/{wine64}' {verb} 'z:\\{suspend_start}' --launcher 'z:\\{games_launcher}' '{drive}' {args}"
             )
@@ -563,20 +647,23 @@ pub fn launch(
         } else {
             steamrt_run
         }
-    } else if gm.biz == "endfield_global" && !install.steam_imported {
+    } else if biz == "endfield_global" && !install.steam_imported {
         if gamemode_ok {
             format!(
-                "gamemoderun '{runner}/{wine64}' 'z:\\{suspend_start}' --launcher 'z:\\{games_launcher}' 'z:\\{dir}/{game}' {args}"
+                "gamemoderun '{runner}/{wine64}' 'z:\\{suspend_start}' --launcher 'z:\\{games_launcher}' 'z:\\{exe_full_str}' {args}"
             )
         } else {
             format!(
-                "'{runner}/{wine64}' 'z:\\{suspend_start}' --launcher 'z:\\{games_launcher}' 'z:\\{dir}/{game}' {args}"
+                "'{runner}/{wine64}' 'z:\\{suspend_start}' --launcher 'z:\\{games_launcher}' 'z:\\{exe_full_str}' {args}"
             )
         }
-    } else if gamemode_ok {
-        format!("gamemoderun '{runner}/{wine64}' '{dir}/{game}' {args}")
     } else {
-        format!("'{runner}/{wine64}' '{dir}/{game}' {args}")
+        let exe_q = shell_quote(&exe_full_str);
+        if gamemode_ok {
+            format!("gamemoderun '{runner}/{wine64}' {exe_q} {args}")
+        } else {
+            format!("'{runner}/{wine64}' {exe_q} {args}")
+        }
     };
 
     let final_cmd = if install.launch_command.is_empty() {
@@ -617,55 +704,57 @@ pub fn launch(
     let mut cmd = Command::new("bash");
     cmd.arg("-c").arg(&final_cmd);
 
-    cmd.env(
-        "SteamGameId",
-        if gm.biz == "wuwa_global" {
-            "3513350".to_string()
-        } else {
-            appid.to_string()
-        },
-    );
-    cmd.env("SteamOS", "1");
-    cmd.env("WINEARCH", "win64");
-    cmd.env("WINEPREFIX", format!("{prefix}/pfx"));
-    cmd.env("STEAM_COMPAT_APP_ID", "0");
-    cmd.env("STEAM_COMPAT_DATA_PATH", &prefix);
-    cmd.env("STEAM_COMPAT_INSTALL_PATH", &dir);
-    cmd.env("STEAM_COMPAT_CLIENT_INSTALL_PATH", "");
-    cmd.env("STEAM_COMPAT_TOOL_PATHS", &runner);
-    cmd.env("STEAM_COMPAT_LIBRARY_PATHS", format!("{dir}:{prefix}/pfx"));
-    cmd.env("STEAM_COMPAT_SHADER_PATH", format!("{prefix}/shadercache"));
-    cmd.env("WINEDLLOVERRIDES", "lsteamclient=d;KRSDKExternal.exe=d");
-
-    if cpo.stub_wintrust {
-        cmd.env("STUB_WINTRUST", "1");
-    }
-    if cpo.block_first_req {
-        cmd.env("BLOCK_FIRST_REQ", "1");
-    }
-    if cpo.disable_protonfixes {
-        cmd.env("PROTONFIXES_DISABLE", "1");
-    }
-    if !cpo.protonfixes_store.is_empty() {
-        cmd.env("STORE", &cpo.protonfixes_store);
-    }
-    if !cpo.protonfixes_id.is_empty() {
-        cmd.env("UMU_ID", &cpo.protonfixes_id);
-    }
-    if !cpo.proton_compat_config.is_empty() {
-        compat_config =
-            update_steam_compat_config(cpo.proton_compat_config.iter().map(String::as_str).collect());
-    }
-    if cpo.stub_wintrust || cpo.block_first_req {
+    if !is_native {
         cmd.env(
-            "WINEDLLOVERRIDES",
-            "lsteamclient=d;KRSDKExternal.exe=d;jsproxy=n,b",
+            "SteamGameId",
+            if biz == "wuwa_global" {
+                "3513350".to_string()
+            } else {
+                appid.to_string()
+            },
         );
-        apply_patch(&app.res_dir, &dir, "sparkle", "add");
-    } else {
-        apply_patch(&app.res_dir, &dir, "sparkle", "remove");
+        cmd.env("SteamOS", "1");
+        cmd.env("WINEARCH", "win64");
+        cmd.env("WINEPREFIX", format!("{prefix}/pfx"));
+        cmd.env("STEAM_COMPAT_APP_ID", "0");
+        cmd.env("STEAM_COMPAT_DATA_PATH", &prefix);
+        cmd.env("STEAM_COMPAT_INSTALL_PATH", &dir);
+        cmd.env("STEAM_COMPAT_CLIENT_INSTALL_PATH", "");
+        cmd.env("STEAM_COMPAT_TOOL_PATHS", &runner);
+        cmd.env("STEAM_COMPAT_LIBRARY_PATHS", format!("{dir}:{prefix}/pfx"));
+        cmd.env("STEAM_COMPAT_SHADER_PATH", format!("{prefix}/shadercache"));
+        cmd.env("WINEDLLOVERRIDES", "lsteamclient=d;KRSDKExternal.exe=d");
+
+        if stub_wintrust {
+            cmd.env("STUB_WINTRUST", "1");
+        }
+        if block_first_req {
+            cmd.env("BLOCK_FIRST_REQ", "1");
+        }
+        if disable_protonfixes {
+            cmd.env("PROTONFIXES_DISABLE", "1");
+        }
+        if !protonfixes_store.is_empty() {
+            cmd.env("STORE", &protonfixes_store);
+        }
+        if !protonfixes_id.is_empty() {
+            cmd.env("UMU_ID", &protonfixes_id);
+        }
+        if !proton_compat_config.is_empty() {
+            compat_config =
+                update_steam_compat_config(proton_compat_config.iter().map(String::as_str).collect());
+        }
+        if stub_wintrust || block_first_req {
+            cmd.env(
+                "WINEDLLOVERRIDES",
+                "lsteamclient=d;KRSDKExternal.exe=d;jsproxy=n,b",
+            );
+            apply_patch(&app.res_dir, &dir, "sparkle", "add");
+        } else {
+            apply_patch(&app.res_dir, &dir, "sparkle", "remove");
+        }
+        cmd.env("STEAM_COMPAT_CONFIG", compat_config);
     }
-    cmd.env("STEAM_COMPAT_CONFIG", compat_config);
 
     if install.use_mangohud {
         cmd.env("MANGOHUD", "1");
@@ -688,11 +777,19 @@ pub fn launch(
         &install.id,
         format!("=== {} ({}) ===", install.name, install.version),
     );
-    app.append_launch_log(&install.id, format!("[runner] {}", install.runner_version));
-    app.append_launch_log(&install.id, format!("[prefix] {prefix}"));
+    app.append_launch_log(
+        &install.id,
+        format!(
+            "[runner] {}",
+            if is_native { "native" } else { &install.runner_version }
+        ),
+    );
+    if !is_native {
+        app.append_launch_log(&install.id, format!("[prefix] {prefix}"));
+    }
     app.append_launch_log(&install.id, format!("[cmd] {final_cmd}"));
 
-    if install.launch_command.is_empty() {
+    if install.launch_command.is_empty() && !is_native {
         load_xxmi(
             Arc::clone(app),
             install.clone(),
@@ -706,7 +803,7 @@ pub fn launch(
         load_fps_unlock(
             Arc::clone(app),
             install.clone(),
-            gm.biz.clone(),
+            biz.clone(),
             prefix.clone(),
             gs.fps_unlock_path.clone(),
             dir.clone(),
@@ -744,7 +841,7 @@ pub fn launch(
                         .update_install_string(&install.id, "last_played_time", &time),
                 );
                 app.emit(UiEvent::InstallsChanged);
-                start_playtime_tracker(Arc::clone(app), install.clone(), gm.clone(), exe.clone());
+                start_playtime_tracker(Arc::clone(app), install.clone(), biz.clone(), exe.clone());
                 match gs.launcher_action.as_str() {
                     "minimize" => app.emit(UiEvent::WindowMinimize),
                     "exit" => app.emit(UiEvent::WindowExit),
@@ -1078,7 +1175,7 @@ fn run_winetricks(
 fn start_playtime_tracker(
     app: Arc<AppCore>,
     install: LauncherInstall,
-    gm: GameManifest,
+    biz: String,
     exe_name: String,
 ) {
     let install_id = install.id.clone();
@@ -1099,7 +1196,7 @@ fn start_playtime_tracker(
             std::thread::sleep(std::time::Duration::from_millis(POLL_MS));
         }
         if !appeared {
-            if gm.biz != "wuwa_global" {
+            if biz != "wuwa_global" {
                 if install.use_xxmi && is_process_running("3dmloader.exe") {
                     let _ = Command::new("bash")
                         .args(["-c", "for pid in $(pgrep -f 3dmloader.exe); do kill -9 -$pid; done"])
@@ -1116,7 +1213,7 @@ fn start_playtime_tracker(
         }
 
         let mut rpc_client = if install.show_discord_rpc {
-            discord_rpc::init(&install, &gm)
+            discord_rpc::init(&install, &biz)
         } else {
             None
         };

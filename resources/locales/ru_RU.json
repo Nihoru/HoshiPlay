@@ -774,6 +774,24 @@
     "live_log_active": "Запись",
     "live_log_idle": "Ожидание",
     "error_suffix": "Ошибка",
-    "warning_suffix": "Предупреждение"
+    "warning_suffix": "Предупреждение",
+    "add_custom_game_title": "Добавить игру",
+    "add_custom_confirm": "Добавить в библиотеку",
+    "open_catalog_hint_title": "Открыть каталог игр",
+    "open_catalog_hint_sub": "Установите поддерживаемые игры из подключённых репозиториев",
+    "custom_preview_placeholder": "Моя игра",
+    "custom_appearance_group": "Название и оформление",
+    "custom_version_label": "Версия",
+    "custom_icon_label": "Иконка игры",
+    "custom_cover_label": "Обложка карточки",
+    "custom_not_selected": "Не выбрано",
+    "custom_default_asset": "По умолчанию",
+    "custom_launch_group": "Запуск и исполняемый файл",
+    "custom_exe_label": "Исполняемый файл",
+    "custom_launch_mode": "Режим запуска",
+    "custom_mode_runner": "Через Wine / Proton",
+    "custom_mode_native": "Нативный запуск (Linux)",
+    "custom_validation_error": "Укажите название игры и выберите существующий исполняемый файл.",
+    "custom_exe_missing_msg": "Исполняемый файл игры не найден по указанному пути. Откройте настройки игры и выберите нужный файл."
   }
 }

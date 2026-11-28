@@ -1,7 +1,11 @@
 use crate::app::{AppCore, UiEvent};
 use crate::backend::{downloader, launch, runners, shortcuts};
 use crate::i18n;
-use crate::ui::{pick_file, pick_folder, show_alert, show_confirm, widget_window};
+use crate::ui::cover_picture::CoverPicture;
+use crate::ui::{
+    load_cover_from_url, load_image_from_url, persist_custom_asset, pick_file, pick_folder,
+    pick_image_file, show_alert, show_confirm, widget_window,
+};
 use gtk4 as gtk;
 use gtk::prelude::*;
 use libadwaita as adw;
@@ -97,6 +101,208 @@ pub fn present_game_settings_dialog(
         "gtk_ui.move_game_body",
         false,
     );
+
+    if gm.is_none() {
+        let exe_row = adw::ActionRow::builder()
+            .use_markup(false)
+            .title(&i18n::tr("gtk_ui.custom_exe_label"))
+            .subtitle(if inst.custom_exe.is_empty() {
+                i18n::tr("gtk_ui.custom_not_selected")
+            } else {
+                inst.custom_exe.clone()
+            })
+            .subtitle_lines(2)
+            .build();
+        let exe_pick_btn = gtk::Button::builder()
+            .label(&i18n::tr("gtk_ui.browse"))
+            .valign(gtk::Align::Center)
+            .build();
+        exe_row.add_suffix(&exe_pick_btn);
+        {
+            let app2 = Arc::clone(&app);
+            let iid = inst.id.clone();
+            let row_w = exe_row.clone();
+            let dlg_w = dlg.clone();
+            let init_dir = if !inst.custom_exe.is_empty() {
+                inst.custom_exe.clone()
+            } else {
+                inst.directory.clone()
+            };
+            exe_pick_btn.connect_clicked(move |_| {
+                let win = widget_window(&dlg_w);
+                let app3 = Arc::clone(&app2);
+                let id3 = iid.clone();
+                let r3 = row_w.clone();
+                pick_file(win.as_ref(), &i18n::tr("gtk_ui.custom_exe_label"), Some(&init_dir), move |p| {
+                    app3.block_on(app3.db.update_install_string(&id3, "custom_exe", &p));
+                    r3.set_subtitle(&p);
+                    app3.emit(UiEvent::InstallsChanged);
+                });
+            });
+        }
+        info_group.add(&exe_row);
+    }
+
+    // Custom Icon & Cover rows (available for custom and official games)
+    {
+        let fallback_icon = gm
+            .as_ref()
+            .map(|g| g.assets.game_icon.clone())
+            .unwrap_or_default();
+        let cur_icon_display = if inst.game_icon.is_empty() {
+            fallback_icon.clone()
+        } else {
+            inst.game_icon.clone()
+        };
+        let icon_row = adw::ActionRow::builder()
+            .use_markup(false)
+            .title(&i18n::tr("gtk_ui.custom_icon_label"))
+            .subtitle(if inst.game_icon.is_empty() {
+                i18n::tr("gtk_ui.custom_default_asset")
+            } else {
+                inst.game_icon.clone()
+            })
+            .subtitle_lines(1)
+            .build();
+        let icon_thumb = gtk::Image::builder()
+            .pixel_size(28)
+            .valign(gtk::Align::Center)
+            .build();
+        load_image_from_url(&app, &icon_thumb, cur_icon_display);
+        let icon_clear_btn = gtk::Button::builder()
+            .icon_name("edit-clear-symbolic")
+            .tooltip_text(&i18n::tr("gtk_ui.live_log_clear"))
+            .css_classes(["flat"])
+            .valign(gtk::Align::Center)
+            .visible(!inst.game_icon.is_empty() && inst.game_icon != fallback_icon)
+            .build();
+        let icon_pick_btn = gtk::Button::builder()
+            .label(&i18n::tr("gtk_ui.browse"))
+            .valign(gtk::Align::Center)
+            .build();
+        icon_row.add_prefix(&icon_thumb);
+        icon_row.add_suffix(&icon_clear_btn);
+        icon_row.add_suffix(&icon_pick_btn);
+        {
+            let app2 = Arc::clone(&app);
+            let iid = inst.id.clone();
+            let row_w = icon_row.clone();
+            let th_w = icon_thumb.clone();
+            let clr_w = icon_clear_btn.clone();
+            let dlg_w = dlg.clone();
+            let init_icon = inst.game_icon.clone();
+            icon_pick_btn.connect_clicked(move |_| {
+                let win = widget_window(&dlg_w);
+                let app3 = Arc::clone(&app2);
+                let id3 = iid.clone();
+                let r3 = row_w.clone();
+                let th3 = th_w.clone();
+                let clr3 = clr_w.clone();
+                let init_opt = if init_icon.is_empty() { None } else { Some(init_icon.as_str()) };
+                pick_image_file(win.as_ref(), &i18n::tr("gtk_ui.custom_icon_label"), init_opt, move |p| {
+                    let stored = persist_custom_asset(&app3.data_dir, &id3, "icon", &p);
+                    app3.block_on(app3.db.update_install_string(&id3, "game_icon", &stored));
+                    r3.set_subtitle(&stored);
+                    load_image_from_url(&app3, &th3, stored);
+                    clr3.set_visible(true);
+                    app3.emit(UiEvent::InstallsChanged);
+                });
+            });
+        }
+        {
+            let app2 = Arc::clone(&app);
+            let iid = inst.id.clone();
+            let row_w = icon_row.clone();
+            let th_w = icon_thumb.clone();
+            let fb = fallback_icon;
+            icon_clear_btn.connect_clicked(move |b| {
+                app2.block_on(app2.db.update_install_string(&iid, "game_icon", &fb));
+                row_w.set_subtitle(&i18n::tr("gtk_ui.custom_default_asset"));
+                load_image_from_url(&app2, &th_w, fb.clone());
+                b.set_visible(false);
+                app2.emit(UiEvent::InstallsChanged);
+            });
+        }
+        info_group.add(&icon_row);
+
+        let fallback_cover = gm
+            .as_ref()
+            .map(|g| g.assets.game_background.clone())
+            .unwrap_or_default();
+        let cur_cover_display = if inst.game_background.is_empty() {
+            fallback_cover.clone()
+        } else {
+            inst.game_background.clone()
+        };
+        let cover_row = adw::ActionRow::builder()
+            .use_markup(false)
+            .title(&i18n::tr("gtk_ui.custom_cover_label"))
+            .subtitle(if inst.game_background.is_empty() {
+                i18n::tr("gtk_ui.custom_not_selected")
+            } else {
+                inst.game_background.clone()
+            })
+            .subtitle_lines(1)
+            .build();
+        let cover_thumb = CoverPicture::new(56, 56, 32);
+        cover_thumb.set_valign(gtk::Align::Center);
+        load_cover_from_url(&app, &cover_thumb, cur_cover_display);
+        let cover_clear_btn = gtk::Button::builder()
+            .icon_name("edit-clear-symbolic")
+            .tooltip_text(&i18n::tr("gtk_ui.live_log_clear"))
+            .css_classes(["flat"])
+            .valign(gtk::Align::Center)
+            .visible(!inst.game_background.is_empty() && inst.game_background != fallback_cover)
+            .build();
+        let cover_pick_btn = gtk::Button::builder()
+            .label(&i18n::tr("gtk_ui.browse"))
+            .valign(gtk::Align::Center)
+            .build();
+        cover_row.add_prefix(&cover_thumb);
+        cover_row.add_suffix(&cover_clear_btn);
+        cover_row.add_suffix(&cover_pick_btn);
+        {
+            let app2 = Arc::clone(&app);
+            let iid = inst.id.clone();
+            let row_w = cover_row.clone();
+            let th_w = cover_thumb.clone();
+            let clr_w = cover_clear_btn.clone();
+            let dlg_w = dlg.clone();
+            let init_cov = inst.game_background.clone();
+            cover_pick_btn.connect_clicked(move |_| {
+                let win = widget_window(&dlg_w);
+                let app3 = Arc::clone(&app2);
+                let id3 = iid.clone();
+                let r3 = row_w.clone();
+                let th3 = th_w.clone();
+                let clr3 = clr_w.clone();
+                let init_opt = if init_cov.is_empty() { None } else { Some(init_cov.as_str()) };
+                pick_image_file(win.as_ref(), &i18n::tr("gtk_ui.custom_cover_label"), init_opt, move |p| {
+                    let stored = persist_custom_asset(&app3.data_dir, &id3, "cover", &p);
+                    app3.block_on(app3.db.update_install_string(&id3, "game_background", &stored));
+                    r3.set_subtitle(&stored);
+                    load_cover_from_url(&app3, &th3, stored);
+                    clr3.set_visible(true);
+                    app3.emit(UiEvent::InstallsChanged);
+                });
+            });
+        }
+        {
+            let app2 = Arc::clone(&app);
+            let iid = inst.id.clone();
+            let row_w = cover_row.clone();
+            let th_w = cover_thumb.clone();
+            let fb = fallback_cover;
+            cover_clear_btn.connect_clicked(move |b| {
+                app2.block_on(app2.db.update_install_string(&iid, "game_background", &fb));
+                row_w.set_subtitle(&i18n::tr("gtk_ui.custom_default_asset"));
+                load_cover_from_url(&app2, &th_w, fb.clone());
+                b.set_visible(false);
+                app2.emit(UiEvent::InstallsChanged);
+            });
+        }
+        info_group.add(&cover_row);
+    }
 
     if let Some(ref gmf) = gm {
         if let Some(ver) = gmf
@@ -734,7 +940,11 @@ pub fn present_game_settings_dialog(
     let inst_tag = i18n::tr("runners_page.installed_label");
     let mut r_versions: Vec<String> = Vec::new();
     let mut r_labels: Vec<String> = Vec::new();
-    if !inst.runner_version.is_empty() && inst.runner_version != "none" {
+    if gm.is_none() {
+        r_versions.push("native".to_string());
+        r_labels.push(i18n::tr("gtk_ui.custom_mode_native"));
+    }
+    if !inst.runner_version.is_empty() && inst.runner_version != "none" && inst.runner_version != "native" {
         r_versions.push(inst.runner_version.clone());
         let is_inst = installed_runners
             .iter()
@@ -777,6 +987,18 @@ pub fn present_game_settings_dialog(
             let Some(chosen) = r_vers.get(row.selected() as usize) else {
                 return;
             };
+            if chosen == "native" {
+                app2.block_on(async {
+                    app2.db
+                        .update_install_string(&iid, "runner_version", "native")
+                        .await;
+                    app2.db
+                        .update_install_string(&iid, "runner_path", "")
+                        .await;
+                });
+                app2.emit(UiEvent::InstallsChanged);
+                return;
+            }
             let gs = app2.get_settings().unwrap_or_default();
             let existing = app2.block_on(app2.db.get_installed_runner_info_by_version(chosen));
             let rpath = existing

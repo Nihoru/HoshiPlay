@@ -159,7 +159,7 @@ impl ImageCache {
             return;
         }
 
-        // Local file path support
+        // Local file path support (with GdkTexture fallback for SVG or other image formats)
         if !url.starts_with("http://") && !url.starts_with("https://") {
             let p = PathBuf::from(&url);
             if p.exists() {
@@ -170,6 +170,11 @@ impl ImageCache {
                         cb(Some(tex));
                         return;
                     }
+                }
+                if let Ok(tex) = gdk::Texture::from_file(&gtk4::gio::File::for_path(&p)) {
+                    store_weak_texture(key, &tex);
+                    cb(Some(tex));
+                    return;
                 }
             }
             cb(None);

@@ -774,6 +774,24 @@
     "live_log_active": "Live",
     "live_log_idle": "Idle",
     "error_suffix": "Error",
-    "warning_suffix": "Warning"
+    "warning_suffix": "Warning",
+    "add_custom_game_title": "Add Game",
+    "add_custom_confirm": "Add to Library",
+    "open_catalog_hint_title": "Browse Game Catalog",
+    "open_catalog_hint_sub": "Install supported games automatically from repositories",
+    "custom_preview_placeholder": "My Custom Game",
+    "custom_appearance_group": "Name & Artwork",
+    "custom_version_label": "Version",
+    "custom_icon_label": "Game icon",
+    "custom_cover_label": "Cover card",
+    "custom_not_selected": "Not selected",
+    "custom_default_asset": "Default",
+    "custom_launch_group": "Executable & Launch",
+    "custom_exe_label": "Executable",
+    "custom_launch_mode": "Launch mode",
+    "custom_mode_runner": "Wine / Proton runner",
+    "custom_mode_native": "Native Linux",
+    "custom_validation_error": "Please enter a game name and choose an existing executable file.",
+    "custom_exe_missing_msg": "The executable file was not found at the configured path. Open Game Settings to choose the correct file."
   }
 }

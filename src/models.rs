@@ -55,6 +55,9 @@ pub struct LauncherManifest {
     pub enabled: bool,
 }
 
+pub const CUSTOM_REPO_ID: &str = "__hoshiplay_local__";
+pub const CUSTOM_MANIFEST_ID: &str = "__custom__";
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct LauncherInstall {
     pub id: String,
@@ -95,6 +98,7 @@ pub struct LauncherInstall {
     pub graphics_api: String,
     pub use_gamescope: bool,
     pub gamescope_args: String,
+    pub custom_exe: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

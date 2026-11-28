@@ -380,6 +380,105 @@ mod tests {
         assert_ne!(hit, Some(0), "Non-existent process unexpectedly matched");
         assert!(proc_ms < 250, "Process scan too slow: {proc_ms}ms");
 
+        // Custom / third-party game database, custom assets, launch helpers, and i18n test
+        let custom_dir = temp_dir.join("custom_test_game");
+        let custom_exe = custom_dir.join("game.x86_64");
+        let custom_icon_src = custom_dir.join("icon.png");
+        let custom_cover_src = custom_dir.join("cover.svg");
+        fs::create_dir_all(&custom_dir).unwrap();
+        fs::write(&custom_exe, b"#!/bin/sh\necho ok\n").unwrap();
+        fs::write(&custom_icon_src, b"not-empty-icon").unwrap();
+        fs::write(&custom_cover_src, b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
+
+        let custom_id = "test-custom-game-id";
+        let saved_icon = crate::ui::persist_custom_asset(
+            &core.data_dir,
+            custom_id,
+            "icon",
+            custom_icon_src.to_str().unwrap(),
+        );
+        let saved_cover = crate::ui::persist_custom_asset(
+            &core.data_dir,
+            custom_id,
+            "cover",
+            custom_cover_src.to_str().unwrap(),
+        );
+        assert!(std::path::Path::new(&saved_icon).is_file());
+        assert!(std::path::Path::new(&saved_cover).is_file());
+
+        let created = core
+            .block_on(core.db.create_custom_installation(
+                custom_id,
+                "Test Native Game",
+                "1.0",
+                custom_dir.to_str().unwrap(),
+                custom_exe.to_str().unwrap(),
+                "",
+                "native",
+                "",
+                &saved_icon,
+                &saved_cover,
+                "--windowed",
+            ))
+            .unwrap();
+        assert!(created, "Expected custom installation insert to succeed");
+
+        let custom_inst = core
+            .block_on(core.db.get_install_info_by_id(custom_id))
+            .expect("Expected saved custom installation");
+        assert_eq!(custom_inst.manifest_id, crate::models::CUSTOM_MANIFEST_ID);
+        assert_eq!(custom_inst.custom_exe, custom_exe.to_str().unwrap());
+        assert!(crate::backend::launch::is_native_runner(&custom_inst));
+        assert_eq!(
+            crate::backend::launch::resolve_install_exe_path(&custom_inst, None),
+            Some(custom_exe)
+        );
+
+        let catalog = core.get_game_catalog();
+        assert!(
+            !catalog
+                .iter()
+                .any(|c| c.manifest_id == crate::models::CUSTOM_MANIFEST_ID
+                    || c.repository_id == crate::models::CUSTOM_REPO_ID),
+            "Custom internal manifest must stay hidden from game catalog"
+        );
+
+        crate::ui::remove_custom_assets(&core.data_dir, custom_id);
+        assert!(!std::path::Path::new(&saved_icon).exists());
+        assert!(!std::path::Path::new(&saved_cover).exists());
+
+        let prev_lang = crate::i18n::current_language();
+        for lang in ["en_US", "ru_RU"] {
+            crate::i18n::set_language(lang);
+            for key in [
+                "gtk_ui.add_custom_game_title",
+                "gtk_ui.add_custom_confirm",
+                "gtk_ui.open_catalog_hint_title",
+                "gtk_ui.open_catalog_hint_sub",
+                "gtk_ui.custom_preview_placeholder",
+                "gtk_ui.custom_appearance_group",
+                "gtk_ui.custom_version_label",
+                "gtk_ui.custom_icon_label",
+                "gtk_ui.custom_cover_label",
+                "gtk_ui.custom_not_selected",
+                "gtk_ui.custom_default_asset",
+                "gtk_ui.custom_launch_group",
+                "gtk_ui.custom_exe_label",
+                "gtk_ui.custom_launch_mode",
+                "gtk_ui.custom_mode_runner",
+                "gtk_ui.custom_mode_native",
+                "gtk_ui.custom_validation_error",
+                "gtk_ui.custom_exe_missing_msg",
+            ] {
+                assert_ne!(
+                    crate::i18n::tr(key),
+                    key,
+                    "Missing translation for {key} in {lang}"
+                );
+            }
+        }
+        crate::i18n::set_language(&prev_lang);
+
         core.block_on(core.db.close());
         let _ = fs::remove_dir_all(&temp_dir);
     }
