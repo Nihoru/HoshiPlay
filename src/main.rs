@@ -370,6 +370,16 @@ mod tests {
         core.clear_launch_log("inst-x");
         assert!(core.get_launch_log("inst-x").is_empty());
 
+        // Fast /proc scanner test
+        let t_proc = std::time::Instant::now();
+        let hit = crate::backend::launch::find_running_process_match(&[
+            "definitely_missing_proc_xyz_12345",
+            "hoshiplay",
+        ]);
+        let proc_ms = t_proc.elapsed().as_millis();
+        assert_ne!(hit, Some(0), "Non-existent process unexpectedly matched");
+        assert!(proc_ms < 250, "Process scan too slow: {proc_ms}ms");
+
         core.block_on(core.db.close());
         let _ = fs::remove_dir_all(&temp_dir);
     }

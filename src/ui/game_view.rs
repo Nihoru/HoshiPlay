@@ -13,7 +13,7 @@ use gtk4 as gtk;
 use gtk::{gio, prelude::*};
 use libadwaita as adw;
 use adw::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -24,6 +24,8 @@ pub struct GameView {
     app: Arc<AppCore>,
     install_id: Rc<RefCell<Option<String>>>,
     run_status: Rc<RefCell<GameRunStatus>>,
+    run_status_checking: Rc<Cell<bool>>,
+    run_status_dirty: Rc<Cell<bool>>,
     queue_state: Rc<RefCell<Option<QueueStatePayload>>>,
     last_progress: Rc<RefCell<Option<DownloadProgressInfo>>>,
     hero_pic: gtk::Picture,
@@ -451,6 +453,8 @@ impl GameView {
             app: Arc::clone(&app),
             install_id: Rc::new(RefCell::new(None)),
             run_status: Rc::new(RefCell::new(GameRunStatus::Idle)),
+            run_status_checking: Rc::new(Cell::new(false)),
+            run_status_dirty: Rc::new(Cell::new(false)),
             queue_state: Rc::new(RefCell::new(None)),
             last_progress: Rc::new(RefCell::new(None)),
             hero_pic,
@@ -777,11 +781,31 @@ impl GameView {
         let Some(iid) = self.install_id.borrow().clone() else {
             return;
         };
-        let st = launch::check_game_running(&self.app, &iid);
-        if *self.run_status.borrow() != st {
-            *self.run_status.borrow_mut() = st;
-            self.refresh_button_and_transfer();
+        if self.run_status_checking.get() {
+            self.run_status_dirty.set(true);
+            return;
         }
+        self.run_status_checking.set(true);
+        self.run_status_dirty.set(false);
+        let app = Arc::clone(&self.app);
+        let iid_bg = iid.clone();
+        let view = self.clone();
+        crate::ui::run_async(
+            &self.app,
+            async move { launch::check_game_running(&app, &iid_bg) },
+            move |st| {
+                view.run_status_checking.set(false);
+                if view.install_id.borrow().as_deref() == Some(iid.as_str())
+                    && *view.run_status.borrow() != st
+                {
+                    *view.run_status.borrow_mut() = st;
+                    view.refresh_button_and_transfer();
+                }
+                if view.run_status_dirty.replace(false) {
+                    view.refresh_run_status();
+                }
+            },
+        );
     }
 
     pub fn on_game_closed(&self, iid: &str) {

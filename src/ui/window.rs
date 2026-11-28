@@ -81,6 +81,7 @@ impl MainWindow {
             .icon_name("open-menu-symbolic")
             .tooltip_text(&i18n::tr("gtk_ui.menu_tooltip"))
             .menu_model(&side_menu)
+            .focus_on_click(false)
             .build();
         side_header.pack_start(&add_game_btn);
         side_header.pack_end(&side_menu_btn);
@@ -653,10 +654,12 @@ impl MainWindow {
 
         let menu_btn = gtk::MenuButton::builder()
             .icon_name("view-more-symbolic")
+            .tooltip_text(&i18n::tr("gtk_ui.more_actions"))
             .css_classes(["flat"])
             .menu_model(&row_menu)
             .valign(gtk::Align::Center)
-            .opacity(0.65)
+            .focus_on_click(false)
+            .opacity(0.85)
             .build();
         menu_btn.insert_action_group("row", Some(&row_actions));
         hbox.append(&menu_btn);

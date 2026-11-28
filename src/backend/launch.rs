@@ -7,13 +7,77 @@ use crate::backend::utils::{
 };
 use crate::models::{GameManifest, GlobalSettings, GameRunStatus, LauncherInstall};
 use crate::repo::runner_from_runner_version;
-use fischl::utils::is_process_running;
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+
+#[cfg(target_os = "linux")]
+pub(crate) fn find_running_process_match(needles: &[&str]) -> Option<usize> {
+    let normalized: Vec<(usize, &str)> = needles
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &raw)| {
+            let pn = raw.split('.').next().unwrap_or(raw);
+            (!pn.is_empty()).then_some((idx, pn))
+        })
+        .collect();
+    if normalized.is_empty() {
+        return None;
+    }
+
+    let entries = fs::read_dir("/proc").ok()?;
+    let mut best_match: Option<usize> = None;
+    let mut buf = [0u8; 64];
+
+    for entry in entries.flatten() {
+        let fname = entry.file_name();
+        let bytes = fname.as_encoded_bytes();
+        if bytes.is_empty() || !bytes.iter().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let comm_path = entry.path().join("comm");
+        let Ok(mut f) = fs::File::open(&comm_path) else {
+            continue;
+        };
+        let Ok(n) = f.read(&mut buf) else {
+            continue;
+        };
+        if n == 0 {
+            continue;
+        }
+        let comm = String::from_utf8_lossy(&buf[..n]);
+        let comm = comm.trim_end_matches(['\n', '\r', '\0']);
+        let apnn = comm.split('.').next().unwrap_or(comm);
+        for &(idx, pn) in &normalized {
+            if apnn.contains(pn) {
+                if idx == 0 {
+                    return Some(0);
+                }
+                if best_match.is_none_or(|cur| idx < cur) {
+                    best_match = Some(idx);
+                }
+            }
+        }
+    }
+    best_match
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn find_running_process_match(needles: &[&str]) -> Option<usize> {
+    for (idx, &raw) in needles.iter().enumerate() {
+        if !raw.is_empty() && fischl::utils::is_process_running(raw) {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn is_process_running(process_name: &str) -> bool {
+    find_running_process_match(&[process_name]).is_some()
+}
 
 pub fn check_game_running(app: &AppCore, id: &str) -> GameRunStatus {
     let Some(install) = app.get_install(id) else {
@@ -22,20 +86,19 @@ pub fn check_game_running(app: &AppCore, id: &str) -> GameRunStatus {
     let Some(manifest) = app.get_game_manifest_by_id(&install.manifest_id) else {
         return GameRunStatus::Idle;
     };
-    if is_process_running("winetricks") || is_process_running("winetr") {
-        return GameRunStatus::Preparing;
-    }
     let exe_name = manifest.paths.exe_filename.split('/').last().unwrap_or("");
     let exe_stem = exe_name.split('.').next().unwrap_or(exe_name);
-    let exe_check = if exe_stem.len() > 15 {
-        &exe_stem[..15]
+    let exe_prefix: String = exe_stem.chars().take(15).collect();
+    let exe_check = if exe_stem.chars().count() > 15 {
+        exe_prefix.as_str()
     } else {
         exe_name
     };
-    if !exe_check.is_empty() && is_process_running(exe_check) {
-        return GameRunStatus::Running;
+    match find_running_process_match(&["winetricks", "winetr", exe_check]) {
+        Some(0 | 1) => GameRunStatus::Preparing,
+        Some(2) => GameRunStatus::Running,
+        _ => GameRunStatus::Idle,
     }
-    GameRunStatus::Idle
 }
 
 pub fn game_launch(app: &Arc<AppCore>, id: &str) -> bool {
