@@ -55,6 +55,11 @@ pub enum UiEvent {
         total: u64,
     },
     MoveComplete(String),
+    LaunchLogLine {
+        install_id: String,
+        line: String,
+    },
+    LaunchLogCleared(String),
     GameClosed(String),
     ConnectionStatus(String),
     UpdateAvailable(bool),
@@ -130,6 +135,7 @@ pub struct AppCore {
     pub network_status: RwLock<NetworkStatus>,
     pub tray_handle: Mutex<Option<ksni::Handle<LauncherTray>>>,
     pub window_visible: Arc<AtomicBool>,
+    pub launch_logs: Mutex<HashMap<String, VecDeque<String>>>,
 }
 
 impl AppCore {
@@ -165,6 +171,7 @@ impl AppCore {
             }),
             tray_handle: Mutex::new(None),
             window_visible: Arc::new(AtomicBool::new(true)),
+            launch_logs: Mutex::new(HashMap::new()),
         });
 
         // Setup/fix empty default paths without overwriting existing values
@@ -190,6 +197,42 @@ impl AppCore {
         } else {
             self.rt.block_on(f)
         }
+    }
+
+    pub fn append_launch_log(&self, install_id: &str, line: impl Into<String>) {
+        let raw = line.into();
+        let trimmed = raw.trim_end_matches(&['\r', '\n'][..]).to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Ok(mut map) = self.launch_logs.lock() {
+            let buf = map
+                .entry(install_id.to_string())
+                .or_insert_with(|| VecDeque::with_capacity(420));
+            if buf.len() >= 400 {
+                buf.pop_front();
+            }
+            buf.push_back(trimmed.clone());
+        }
+        self.emit(UiEvent::LaunchLogLine {
+            install_id: install_id.to_string(),
+            line: trimmed,
+        });
+    }
+
+    pub fn clear_launch_log(&self, install_id: &str) {
+        if let Ok(mut map) = self.launch_logs.lock() {
+            map.remove(install_id);
+        }
+        self.emit(UiEvent::LaunchLogCleared(install_id.to_string()));
+    }
+
+    pub fn get_launch_log(&self, install_id: &str) -> Vec<String> {
+        self.launch_logs
+            .lock()
+            .ok()
+            .and_then(|map| map.get(install_id).map(|dq| dq.iter().cloned().collect()))
+            .unwrap_or_default()
     }
 
     pub fn emit(&self, ev: UiEvent) {

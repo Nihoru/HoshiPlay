@@ -9,6 +9,7 @@ use crate::models::{GameManifest, GlobalSettings, GameRunStatus, LauncherInstall
 use crate::repo::runner_from_runner_version;
 use fischl::utils::is_process_running;
 use std::fs;
+use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -614,10 +615,19 @@ pub fn launch(
         cmd.env(k, v);
     }
 
-    cmd.stdout(Stdio::inherit());
-    cmd.stderr(Stdio::inherit());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
     cmd.current_dir(&dir);
     cmd.process_group(0);
+
+    app.clear_launch_log(&install.id);
+    app.append_launch_log(
+        &install.id,
+        format!("=== {} ({}) ===", install.name, install.version),
+    );
+    app.append_launch_log(&install.id, format!("[runner] {}", install.runner_version));
+    app.append_launch_log(&install.id, format!("[prefix] {prefix}"));
+    app.append_launch_log(&install.id, format!("[cmd] {final_cmd}"));
 
     if install.launch_command.is_empty() {
         load_xxmi(
@@ -646,6 +656,10 @@ pub fn launch(
     match cmd.spawn() {
         Ok(mut child) => match child.try_wait() {
             Ok(Some(status)) => {
+                app.append_launch_log(
+                    &install.id,
+                    format!("[exit] process finished immediately: {status}"),
+                );
                 if !status.success() {
                     app.show_dialog(
                         "error",
@@ -674,8 +688,23 @@ pub fn launch(
                     _ => {}
                 }
                 log::info!("Executing launch command: \"{}\"", final_cmd);
-                std::thread::spawn(move || {
-                    let _ = child.wait();
+                if let Some(out) = child.stdout.take() {
+                    spawn_pipe_log_reader(Arc::clone(app), install.id.clone(), out, "stdout");
+                }
+                if let Some(err) = child.stderr.take() {
+                    spawn_pipe_log_reader(Arc::clone(app), install.id.clone(), err, "stderr");
+                }
+                let app_wait = Arc::clone(app);
+                let iid_wait = install.id.clone();
+                std::thread::spawn(move || match child.wait() {
+                    Ok(status) => app_wait.append_launch_log(
+                        &iid_wait,
+                        format!("[exit] process exited with status: {status}"),
+                    ),
+                    Err(e) => app_wait.append_launch_log(
+                        &iid_wait,
+                        format!("[exit] failed to wait on process: {e}"),
+                    ),
                 });
             }
             Err(_) => {
@@ -688,7 +717,8 @@ pub fn launch(
                 );
             }
         },
-        Err(_) => {
+        Err(e) => {
+            app.append_launch_log(&install.id, format!("[error] failed to spawn: {e}"));
             app.show_dialog(
                 "error",
                 crate::config::APP_NAME,
@@ -700,6 +730,32 @@ pub fn launch(
     }
 
     true
+}
+
+fn spawn_pipe_log_reader<R: Read + Send + 'static>(
+    app: Arc<AppCore>,
+    install_id: String,
+    reader: R,
+    stream_tag: &'static str,
+) {
+    std::thread::spawn(move || {
+        let mut br = BufReader::new(reader);
+        let mut buf = Vec::with_capacity(256);
+        loop {
+            buf.clear();
+            match br.read_until(b'\n', &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    let line = String::from_utf8_lossy(&buf);
+                    let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+                    if !trimmed.is_empty() {
+                        eprintln!("[{stream_tag}] {trimmed}");
+                        app.append_launch_log(&install_id, format!("[{stream_tag}] {trimmed}"));
+                    }
+                }
+            }
+        }
+    });
 }
 
 #[allow(clippy::too_many_arguments)]

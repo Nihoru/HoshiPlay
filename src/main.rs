@@ -140,8 +140,13 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
+    static LANG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn test_i18n_and_vars() {
+        use crate::backend::download_queue::QueueJobKind;
+
+        let _guard = LANG_TEST_LOCK.lock().unwrap();
         i18n::set_language("en_US");
         let locales = i18n::available_locales();
         assert!(locales.iter().any(|(c, _)| c == "en_US"));
@@ -158,6 +163,20 @@ mod tests {
         assert!(!banner.is_empty());
         assert_eq!(i18n::tr("gtk_ui.catalog_title"), "Каталог игр");
         assert_ne!(i18n::tr("game_button.play"), "game_button.play");
+
+        for kind in [
+            QueueJobKind::GameDownload,
+            QueueJobKind::GameUpdate,
+            QueueJobKind::GamePreload,
+            QueueJobKind::GameRepair,
+            QueueJobKind::RunnerDownload,
+            QueueJobKind::ExtrasDownload,
+        ] {
+            i18n::set_language("ru_RU");
+            assert_ne!(i18n::tr(kind.label_key()), kind.label_key());
+            i18n::set_language("en_US");
+            assert_ne!(i18n::tr(kind.label_key()), kind.label_key());
+        }
         i18n::set_language("en_US");
     }
 
@@ -213,21 +232,25 @@ mod tests {
     }
 
     #[test]
-    fn test_open_copy_of_flatpak_storage_db_and_manifests() {
-        let flatpak_dir = dirs::home_dir()
-            .unwrap()
-            .join(".var/app/app.twintaillauncher.ttl/data/twintaillauncher");
-        let src_db = flatpak_dir.join("storage.db");
+    fn test_open_copy_of_storage_db_and_manifests() {
+        let _guard = LANG_TEST_LOCK.lock().unwrap();
+        let native_dir = crate::config::native_data_dir();
+        let flatpak_dir = crate::config::flatpak_data_dir();
+        let data_dir_src = if native_dir.join("storage.db").exists() {
+            native_dir
+        } else {
+            flatpak_dir
+        };
+        let src_db = data_dir_src.join("storage.db");
         if !src_db.exists() {
             return;
         }
-        let temp_dir = PathBuf::from(format!("/tmp/ttl-gtk-test-{}", std::process::id()));
+        let temp_dir = PathBuf::from(format!("/tmp/hoshiplay-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&temp_dir);
         fs::create_dir_all(&temp_dir).unwrap();
         fs::copy(&src_db, temp_dir.join("storage.db")).unwrap();
 
-        // Point manifests symlink or copy empty manifests just to verify DB open + migration cleanly
-        let src_manifests = flatpak_dir.join("manifests");
+        let src_manifests = data_dir_src.join("manifests");
         if src_manifests.exists() {
             let _ = std::os::unix::fs::symlink(&src_manifests, temp_dir.join("manifests"));
         }
@@ -253,6 +276,52 @@ mod tests {
             .expect("manifest missing");
         assert!(!crate::backend::downloader::is_preload_available(inst0, &gm0));
         assert!(crate::backend::downloader::enqueue_game_preload(&core, &inst0.id).is_err());
+
+        // Realistic preload JSON fixture -> true for matching version & non-steam install
+        let mut gm_pl = gm0.clone();
+        gm_pl.biz = "hkrpg_global".to_string();
+        gm_pl.latest_version = "4.6.0".to_string();
+        let preload_json = serde_json::json!({
+            "metadata": {
+                "versioned_name": "Honkai Star Rail 4.7.0",
+                "version": "4.7.0",
+                "download_mode": "DOWNLOAD_MODE_CHUNK",
+                "game_hash": "",
+                "index_file": "",
+                "res_list_url": "",
+                "diff_list_url": {
+                    "game": "",
+                    "en_us": "",
+                    "zh_cn": "",
+                    "ja_jp": "",
+                    "ko_kr": ""
+                }
+            },
+            "game": {
+                "full": [],
+                "diff": [{
+                    "file_url": "https://example.invalid/diff",
+                    "compressed_size": "100",
+                    "decompressed_size": "200",
+                    "file_hash": "",
+                    "file_path": "https://example.invalid/chunks",
+                    "diff_type": "",
+                    "original_version": "4.6.0",
+                    "delete_files": []
+                }]
+            },
+            "audio": { "full": [], "diff": [] }
+        });
+        gm_pl.extra.preload = Some(serde_json::from_value(preload_json).unwrap());
+        let mut inst_pl = inst0.clone();
+        inst_pl.steam_imported = false;
+        inst_pl.version = "4.6.0".to_string();
+        assert!(crate::backend::downloader::is_preload_available(&inst_pl, &gm_pl));
+        inst_pl.steam_imported = true;
+        assert!(!crate::backend::downloader::is_preload_available(&inst_pl, &gm_pl));
+        inst_pl.steam_imported = false;
+        inst_pl.version = "4.7.0".to_string();
+        assert!(!crate::backend::downloader::is_preload_available(&inst_pl, &gm_pl));
 
         // Regression test: queue actions on the GTK main thread must never deadlock with UI QueueStateChanged handlers
         let queue = crate::backend::download_queue::start_download_queue_worker(
@@ -293,6 +362,13 @@ mod tests {
             }
             assert!(handled.load(std::sync::atomic::Ordering::SeqCst) >= 2);
         }
+
+        // Launch log ring buffer test
+        core.append_launch_log("inst-x", "line 1\n");
+        core.append_launch_log("inst-x", "line 2");
+        assert_eq!(core.get_launch_log("inst-x"), vec!["line 1", "line 2"]);
+        core.clear_launch_log("inst-x");
+        assert!(core.get_launch_log("inst-x").is_empty());
 
         core.block_on(core.db.close());
         let _ = fs::remove_dir_all(&temp_dir);

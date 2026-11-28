@@ -736,6 +736,41 @@ fn run_game_preload(app: Arc<AppCore>, payload: DownloadGamePayload) -> QueueJob
         })
         .unwrap_or_default();
 
+    let total_download_bytes: u64 = diff_games
+        .iter()
+        .map(|d| d.compressed_size.parse::<u64>().unwrap_or(0))
+        .sum::<u64>()
+        + diff_audio
+            .iter()
+            .map(|a| a.compressed_size.parse::<u64>().unwrap_or(0))
+            .sum::<u64>();
+    let total_install_bytes: u64 = diff_games
+        .iter()
+        .map(|d| d.decompressed_size.parse::<u64>().unwrap_or(0))
+        .sum::<u64>()
+        + diff_audio
+            .iter()
+            .map(|a| a.decompressed_size.parse::<u64>().unwrap_or(0))
+            .sum::<u64>();
+    let required_bytes = match mode {
+        DownloadModeKind::Sophon => total_download_bytes,
+        _ => total_install_bytes.max(total_download_bytes),
+    };
+    if required_bytes > 0 {
+        if let Some(avail) = available(&install.directory) {
+            if avail < required_bytes {
+                app.show_dialog(
+                    "warning",
+                    crate::config::APP_NAME,
+                    "dialogs.preload_insufficient_space",
+                    None,
+                    Some(&[("install_name", &install.name)]),
+                );
+                return QueueJobOutcome::Failed;
+            }
+        }
+    }
+
     let ok = match mode {
         DownloadModeKind::Sophon => {
             if diff_games.is_empty() {
@@ -749,14 +784,26 @@ fn run_game_preload(app: Arc<AppCore>, payload: DownloadGamePayload) -> QueueJob
                 false
             } else {
                 app.block_on(async {
+                    let mut cum_dl = 0u64;
+                    let mut cum_inst = 0u64;
+                    let total_manifests = diff_games.len() + diff_audio.len();
+                    let mut idx = 0usize;
                     for f in &diff_games {
+                        let is_last = idx + 1 == total_manifests;
                         let ptc = pt.clone();
+                        let dl_tot = total_download_bytes;
+                        let inst_tot = total_install_bytes;
                         if !<Game as Sophon>::preload(
                             f.file_url.clone(),
                             install.version.clone(),
                             f.file_path.clone(),
                             install.directory.clone(),
-                            move |c, t, n, d, ic, it, ph| ptc.emit_7(c, t, n, d, ic, it, ph),
+                            move |c, t, n, d, ic, it, ph| {
+                                let eff_ph = if ph == 5 && !is_last { 2 } else { ph };
+                                let eff_dl_tot = if dl_tot > 0 { dl_tot } else { t };
+                                let eff_inst_tot = if inst_tot > 0 { inst_tot } else { it };
+                                ptc.emit_7(cum_dl + c, eff_dl_tot, n, d, cum_inst + ic, eff_inst_tot, eff_ph);
+                            },
                             Some(Arc::clone(&cancel_token)),
                             Some(Arc::clone(&verified)),
                         )
@@ -764,15 +811,26 @@ fn run_game_preload(app: Arc<AppCore>, payload: DownloadGamePayload) -> QueueJob
                         {
                             return false;
                         }
+                        cum_dl += f.compressed_size.parse::<u64>().unwrap_or(0);
+                        cum_inst += f.decompressed_size.parse::<u64>().unwrap_or(0);
+                        idx += 1;
                     }
                     for a in &diff_audio {
+                        let is_last = idx + 1 == total_manifests;
                         let ptc = pt.clone();
+                        let dl_tot = total_download_bytes;
+                        let inst_tot = total_install_bytes;
                         if !<Game as Sophon>::preload(
                             a.file_url.clone(),
                             install.version.clone(),
                             a.file_path.clone(),
                             install.directory.clone(),
-                            move |c, t, n, d, ic, it, ph| ptc.emit_7(c, t, n, d, ic, it, ph),
+                            move |c, t, n, d, ic, it, ph| {
+                                let eff_ph = if ph == 5 && !is_last { 2 } else { ph };
+                                let eff_dl_tot = if dl_tot > 0 { dl_tot } else { t };
+                                let eff_inst_tot = if inst_tot > 0 { inst_tot } else { it };
+                                ptc.emit_7(cum_dl + c, eff_dl_tot, n, d, cum_inst + ic, eff_inst_tot, eff_ph);
+                            },
                             Some(Arc::clone(&cancel_token)),
                             Some(Arc::clone(&verified)),
                         )
@@ -780,6 +838,9 @@ fn run_game_preload(app: Arc<AppCore>, payload: DownloadGamePayload) -> QueueJob
                         {
                             return false;
                         }
+                        cum_dl += a.compressed_size.parse::<u64>().unwrap_or(0);
+                        cum_inst += a.decompressed_size.parse::<u64>().unwrap_or(0);
+                        idx += 1;
                     }
                     true
                 })
@@ -797,14 +858,34 @@ fn run_game_preload(app: Arc<AppCore>, payload: DownloadGamePayload) -> QueueJob
                 false
             } else {
                 app.block_on(async {
-                    for dg in &diff_games {
+                    let mut cum_dl = 0u64;
+                    let mut cum_inst = 0u64;
+                    let total_manifests = diff_games.len();
+                    for (idx, dg) in diff_games.iter().enumerate() {
+                        let is_last = idx + 1 == total_manifests;
+                        let single = total_manifests == 1;
                         let ptc = pt.clone();
+                        let dl_tot = total_download_bytes;
+                        let inst_tot = total_install_bytes;
                         if !<Game as Kuro>::preload(
                             dg.file_url.clone(),
-                            meta.res_list_url.clone(),
                             dg.file_path.clone(),
+                            meta.res_list_url.clone(),
                             install.directory.clone(),
-                            move |c, t, n, d, ic, it, ph| ptc.emit_7(c, t, n, d, ic, it, ph),
+                            move |c, t, n, d, ic, it, ph| {
+                                let eff_ph = if ph == 5 && !is_last { 2 } else { ph };
+                                let (p, tt, ip, itt) = if single {
+                                    (c, t, ic, it)
+                                } else {
+                                    (
+                                        cum_dl + c,
+                                        if dl_tot > 0 { dl_tot } else { t },
+                                        cum_inst + ic,
+                                        if inst_tot > 0 { inst_tot } else { it },
+                                    )
+                                };
+                                ptc.emit_7(p, tt, n, d, ip, itt, eff_ph);
+                            },
                             Some(Arc::clone(&cancel_token)),
                             Some(Arc::clone(&verified)),
                         )
@@ -812,6 +893,8 @@ fn run_game_preload(app: Arc<AppCore>, payload: DownloadGamePayload) -> QueueJob
                         {
                             return false;
                         }
+                        cum_dl += dg.compressed_size.parse::<u64>().unwrap_or(0);
+                        cum_inst += dg.decompressed_size.parse::<u64>().unwrap_or(0);
                     }
                     true
                 })

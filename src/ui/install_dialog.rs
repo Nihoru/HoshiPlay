@@ -526,7 +526,7 @@ pub fn present_install_dialog_with_locate<F>(
             show_alert(
                 &dlg_ok,
                 &i18n::tr("gtk_ui.error_suffix"),
-                "Failed to create installation.",
+                &i18n::tr("gtk_ui.install_create_failed"),
                 &i18n::tr("dialogs.buttons.ok"),
             );
         }

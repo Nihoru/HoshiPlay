@@ -75,6 +75,36 @@ impl ImageCache {
         self.cache_dir.join(format!("{hex}.img"))
     }
 
+    pub fn disk_stats(&self) -> (u64, usize) {
+        let mut total_bytes = 0u64;
+        let mut count = 0usize;
+        if let Ok(rd) = fs::read_dir(&self.cache_dir) {
+            for entry in rd.flatten() {
+                if let Ok(meta) = entry.metadata() {
+                    if meta.is_file() {
+                        total_bytes += meta.len();
+                        count += 1;
+                    }
+                }
+            }
+        }
+        (total_bytes, count)
+    }
+
+    pub fn clear_disk_cache(&self) {
+        if let Ok(rd) = fs::read_dir(&self.cache_dir) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if p.is_file() {
+                    let _ = fs::remove_file(p);
+                }
+            }
+        }
+        if let Ok(mut f) = self.failed.lock() {
+            f.clear();
+        }
+    }
+
     pub fn decode_bytes_scaled(bytes: &[u8], max_size: Option<(u32, u32)>) -> Option<DecodedImage> {
         let dyn_img = image::load_from_memory(bytes).ok()?;
         let dyn_img = if let Some((mw, mh)) = max_size {

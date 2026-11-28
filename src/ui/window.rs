@@ -743,6 +743,12 @@ impl MainWindow {
                 self.show_toast(&i18n::tr("gtk_ui.moved_toast"));
                 self.game_view.refresh();
             }
+            UiEvent::LaunchLogLine { install_id, line } => {
+                self.game_view.on_launch_log_line(install_id, line);
+            }
+            UiEvent::LaunchLogCleared(install_id) => {
+                self.game_view.on_launch_log_cleared(install_id);
+            }
             UiEvent::GameClosed(iid) => {
                 self.game_view.on_game_closed(iid);
                 let act = self

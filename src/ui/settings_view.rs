@@ -306,6 +306,50 @@ impl SettingsView {
         );
         paths_page.add(&dir_group);
 
+        let cache_group = adw::PreferencesGroup::builder()
+            .title(gtk::glib::markup_escape_text(&i18n::tr(
+                "gtk_ui.cache_group_title",
+            )))
+            .build();
+        let (c_bytes, c_count) = app.images.disk_stats();
+        let cache_sub = i18n::tr_vars(
+            "gtk_ui.cache_stats_fmt",
+            &[
+                ("size", &fischl::utils::prettify_bytes(c_bytes)),
+                ("count", &c_count.to_string()),
+            ],
+        );
+        let cache_row = adw::ActionRow::builder()
+            .use_markup(false)
+            .title(&i18n::tr("gtk_ui.cache_row_title"))
+            .subtitle(&cache_sub)
+            .build();
+        let clear_cache_btn = gtk::Button::builder()
+            .label(&i18n::tr("gtk_ui.cache_clear_btn"))
+            .valign(gtk::Align::Center)
+            .sensitive(c_count > 0)
+            .build();
+        {
+            let app_c = Arc::clone(&app);
+            let row_c = cache_row.clone();
+            clear_cache_btn.connect_clicked(move |b| {
+                app_c.images.clear_disk_cache();
+                let (nb, nc) = app_c.images.disk_stats();
+                row_c.set_subtitle(&i18n::tr_vars(
+                    "gtk_ui.cache_stats_fmt",
+                    &[
+                        ("size", &fischl::utils::prettify_bytes(nb)),
+                        ("count", &nc.to_string()),
+                    ],
+                ));
+                b.set_sensitive(nc > 0);
+                app_c.emit(UiEvent::Toast(i18n::tr("gtk_ui.cache_cleared_toast")));
+            });
+        }
+        cache_row.add_suffix(&clear_cache_btn);
+        cache_group.add(&cache_row);
+        paths_page.add(&cache_group);
+
         stack.add_titled_with_icon(
             &paths_page,
             Some("paths"),
@@ -454,7 +498,7 @@ impl SettingsView {
         about_group.add(
             &adw::ActionRow::builder()
                 .use_markup(false)
-                .title("GTK4 / Libadwaita")
+                .title(&i18n::tr("gtk_ui.about_stack_title"))
                 .subtitle("Rust • GTK4 • Libadwaita • Noctalia")
                 .build(),
         );

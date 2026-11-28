@@ -41,7 +41,7 @@ pub fn present_repo_dialog(parent: &impl IsA<gtk::Widget>, app: Arc<AppCore>) {
         .title(gtk::glib::markup_escape_text(&i18n::tr(
             "repo_manager.add_repo_title",
         )))
-        .description("owner/repo (e.g. TwintailTeam/game-manifests)")
+        .description(gtk::glib::markup_escape_text(&i18n::tr("gtk_ui.repo_hint_desc")))
         .build();
 
     let url_row = adw::EntryRow::builder()
@@ -97,7 +97,10 @@ pub fn present_repo_dialog(parent: &impl IsA<gtk::Widget>, app: Arc<AppCore>) {
 
             let group = adw::PreferencesGroup::builder()
                 .title(gtk::glib::markup_escape_text(&r.github_id))
-                .description(&format!("{} manifests", manifests.len()))
+                .description(gtk::glib::markup_escape_text(&i18n::tr_vars(
+                    "gtk_ui.repo_manifests_count",
+                    &[("count", &manifests.len().to_string())],
+                )))
                 .build();
 
             if !is_official {
@@ -151,7 +154,7 @@ pub fn present_repo_dialog(parent: &impl IsA<gtk::Widget>, app: Arc<AppCore>) {
             if manifests.is_empty() {
                 let empty_row = adw::ActionRow::builder()
                     .use_markup(false)
-                    .title("Runner / Empty Repository")
+                    .title(&i18n::tr("gtk_ui.repo_empty_runner"))
                     .build();
                 group.add(&empty_row);
             } else {

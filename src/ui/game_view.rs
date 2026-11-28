@@ -42,6 +42,7 @@ pub struct GameView {
     primary_btn: gtk::Button,
     preload_btn: gtk::Button,
     settings_btn: gtk::Button,
+    log_toggle_btn: gtk::ToggleButton,
     menu_btn: gtk::MenuButton,
     action_group: gio::SimpleActionGroup,
     transfer_card: gtk::Box,
@@ -56,6 +57,14 @@ pub struct GameView {
     runner_row: adw::ActionRow,
     tweaks_row: adw::ActionRow,
     open_cfg_btn: gtk::Button,
+    log_revealer: gtk::Revealer,
+    log_title_lbl: gtk::Label,
+    log_status_chip: gtk::Label,
+    log_copy_btn: gtk::Button,
+    log_clear_btn: gtk::Button,
+    log_scroll: gtk::ScrolledWindow,
+    log_buffer: gtk::TextBuffer,
+    log_has_lines: Rc<std::cell::Cell<bool>>,
     empty_status: adw::StatusPage,
     browse_btn: gtk::Button,
     scroll: gtk::ScrolledWindow,
@@ -257,6 +266,11 @@ impl GameView {
             .tooltip_text(&i18n::tr("action_bar.game_settings_tooltip"))
             .css_classes(["circular", "floating-control-pill"])
             .build();
+        let log_toggle_btn = gtk::ToggleButton::builder()
+            .icon_name("utilities-terminal-symbolic")
+            .tooltip_text(&i18n::tr("gtk_ui.live_log_tooltip"))
+            .css_classes(["circular", "floating-control-pill"])
+            .build();
 
         let action_group = gio::SimpleActionGroup::new();
         let menu_model = build_overflow_menu_model();
@@ -270,6 +284,7 @@ impl GameView {
         actions_box.append(&preload_btn);
         actions_box.append(&primary_btn);
         actions_box.append(&settings_btn);
+        actions_box.append(&log_toggle_btn);
         actions_box.append(&menu_btn);
         bottom_bar.append(&actions_box);
         overlay.add_overlay(&bottom_bar);
@@ -364,6 +379,68 @@ impl GameView {
         overview_group.add(&tweaks_row);
         lower_box.append(&overview_group);
 
+        let log_revealer = gtk::Revealer::builder()
+            .transition_type(gtk::RevealerTransitionType::SlideDown)
+            .transition_duration(180)
+            .reveal_child(false)
+            .build();
+        let log_card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(10)
+            .css_classes(["diagnostic-card"])
+            .build();
+        let log_hdr = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(8)
+            .build();
+        let log_title_lbl = gtk::Label::builder()
+            .label(&i18n::tr("gtk_ui.live_log_title"))
+            .halign(gtk::Align::Start)
+            .hexpand(true)
+            .css_classes(["heading"])
+            .build();
+        let log_status_chip = gtk::Label::builder()
+            .label(&i18n::tr("gtk_ui.live_log_idle"))
+            .css_classes(["meta-chip"])
+            .valign(gtk::Align::Center)
+            .build();
+        let log_copy_btn = gtk::Button::builder()
+            .icon_name("edit-copy-symbolic")
+            .tooltip_text(&i18n::tr("gtk_ui.live_log_copy"))
+            .css_classes(["flat"])
+            .valign(gtk::Align::Center)
+            .build();
+        let log_clear_btn = gtk::Button::builder()
+            .icon_name("edit-clear-all-symbolic")
+            .tooltip_text(&i18n::tr("gtk_ui.live_log_clear"))
+            .css_classes(["flat"])
+            .valign(gtk::Align::Center)
+            .build();
+        log_hdr.append(&log_title_lbl);
+        log_hdr.append(&log_status_chip);
+        log_hdr.append(&log_copy_btn);
+        log_hdr.append(&log_clear_btn);
+
+        let log_scroll = gtk::ScrolledWindow::builder()
+            .height_request(210)
+            .hexpand(true)
+            .css_classes(["diagnostic-console"])
+            .build();
+        let log_buffer = gtk::TextBuffer::new(None);
+        log_buffer.set_text(&i18n::tr("gtk_ui.live_log_empty"));
+        let log_view = gtk::TextView::builder()
+            .buffer(&log_buffer)
+            .editable(false)
+            .cursor_visible(false)
+            .monospace(true)
+            .wrap_mode(gtk::WrapMode::WordChar)
+            .build();
+        log_scroll.set_child(Some(&log_view));
+        log_card.append(&log_hdr);
+        log_card.append(&log_scroll);
+        log_revealer.set_child(Some(&log_card));
+        lower_box.append(&log_revealer);
+
         clamp.set_child(Some(&lower_box));
         body.append(&clamp);
         scroll.set_child(Some(&body));
@@ -392,6 +469,7 @@ impl GameView {
             primary_btn,
             preload_btn,
             settings_btn,
+            log_toggle_btn,
             menu_btn,
             action_group,
             transfer_card,
@@ -406,6 +484,14 @@ impl GameView {
             runner_row,
             tweaks_row,
             open_cfg_btn: open_cfg_btn.clone(),
+            log_revealer,
+            log_title_lbl,
+            log_status_chip,
+            log_copy_btn,
+            log_clear_btn,
+            log_scroll,
+            log_buffer,
+            log_has_lines: Rc::new(std::cell::Cell::new(false)),
             empty_status,
             browse_btn,
             scroll,
@@ -429,6 +515,8 @@ impl GameView {
             .set_label(&i18n::tr("play_stats.last_played"));
         self.settings_btn
             .set_tooltip_text(Some(&i18n::tr("action_bar.game_settings_tooltip")));
+        self.log_toggle_btn
+            .set_tooltip_text(Some(&i18n::tr("gtk_ui.live_log_tooltip")));
         self.menu_btn
             .set_tooltip_text(Some(&i18n::tr("gtk_ui.more_actions")));
         self.menu_btn
@@ -442,6 +530,14 @@ impl GameView {
         self.runner_row.set_title(&i18n::tr("gtk_ui.runner_label"));
         self.tweaks_row.set_title(&i18n::tr("gtk_ui.tweaks_label"));
         self.open_cfg_btn.set_label(&i18n::tr("gtk_ui.configure"));
+        self.log_title_lbl.set_label(&i18n::tr("gtk_ui.live_log_title"));
+        self.log_copy_btn
+            .set_tooltip_text(Some(&i18n::tr("gtk_ui.live_log_copy")));
+        self.log_clear_btn
+            .set_tooltip_text(Some(&i18n::tr("gtk_ui.live_log_clear")));
+        if !self.log_has_lines.get() {
+            self.log_buffer.set_text(&i18n::tr("gtk_ui.live_log_empty"));
+        }
         self.refresh();
     }
 
@@ -476,6 +572,35 @@ impl GameView {
             self.settings_btn.connect_clicked(move |_| {
                 if let Some(iid) = v.install_id.borrow().clone() {
                     present_game_settings_dialog(&v.widget, Arc::clone(&v.app), iid);
+                }
+            });
+        }
+        {
+            let v = self.clone();
+            self.log_toggle_btn.connect_toggled(move |btn| {
+                let open = btn.is_active();
+                v.log_revealer.set_reveal_child(open);
+                if open {
+                    v.scroll_log_to_bottom();
+                }
+            });
+        }
+        {
+            let v = self.clone();
+            self.log_copy_btn.connect_clicked(move |_| {
+                let (start, end) = v.log_buffer.bounds();
+                let txt = v.log_buffer.text(&start, &end, false);
+                if let Some(disp) = gtk::gdk::Display::default() {
+                    disp.clipboard().set_text(&txt);
+                    v.app.emit(UiEvent::Toast(i18n::tr("gtk_ui.live_log_copied")));
+                }
+            });
+        }
+        {
+            let v = self.clone();
+            self.log_clear_btn.connect_clicked(move |_| {
+                if let Some(iid) = v.install_id.borrow().clone() {
+                    v.app.clear_launch_log(&iid);
                 }
             });
         }
@@ -666,6 +791,58 @@ impl GameView {
         }
     }
 
+    pub fn on_launch_log_line(&self, iid: &str, line: &str) {
+        if self.install_id.borrow().as_deref() != Some(iid) {
+            return;
+        }
+        if !self.log_has_lines.get() {
+            self.log_buffer.set_text(line);
+            self.log_has_lines.set(true);
+        } else {
+            let mut end = self.log_buffer.end_iter();
+            self.log_buffer.insert(&mut end, &format!("\n{line}"));
+            let lines = self.log_buffer.line_count();
+            if lines > 400 {
+                let mut start = self.log_buffer.start_iter();
+                if let Some(mut cut) = self.log_buffer.iter_at_line(lines - 400) {
+                    self.log_buffer.delete(&mut start, &mut cut);
+                }
+            }
+        }
+        if self.log_revealer.reveals_child() {
+            self.scroll_log_to_bottom();
+        }
+    }
+
+    pub fn on_launch_log_cleared(&self, iid: &str) {
+        if self.install_id.borrow().as_deref() == Some(iid) {
+            self.log_has_lines.set(false);
+            self.log_buffer.set_text(&i18n::tr("gtk_ui.live_log_empty"));
+        }
+    }
+
+    fn sync_log_view(&self, iid: &str) {
+        let lines = self.app.get_launch_log(iid);
+        if lines.is_empty() {
+            self.log_has_lines.set(false);
+            self.log_buffer.set_text(&i18n::tr("gtk_ui.live_log_empty"));
+        } else {
+            self.log_has_lines.set(true);
+            self.log_buffer.set_text(&lines.join("\n"));
+            if self.log_revealer.reveals_child() {
+                self.scroll_log_to_bottom();
+            }
+        }
+    }
+
+    fn scroll_log_to_bottom(&self) {
+        let sc = self.log_scroll.clone();
+        gtk::glib::idle_add_local_once(move || {
+            let adj = sc.vadjustment();
+            adj.set_value((adj.upper() - adj.page_size()).max(0.0));
+        });
+    }
+
     pub fn refresh(&self) {
         let Some(iid) = self.install_id.borrow().clone() else {
             self.scroll.set_visible(false);
@@ -790,6 +967,7 @@ impl GameView {
         };
         self.tweaks_row.set_subtitle(&tweaks_str);
 
+        self.sync_log_view(&iid);
         self.refresh_button_and_transfer();
     }
 
@@ -855,6 +1033,9 @@ impl GameView {
         }
 
         if run_st != GameRunStatus::Idle {
+            self.log_status_chip.set_label(&i18n::tr("gtk_ui.live_log_active"));
+            self.log_status_chip.remove_css_class("meta-chip");
+            self.log_status_chip.add_css_class("accent-chip");
             self.primary_btn.set_sensitive(false);
             self.primary_btn.set_label(&match run_st {
                 GameRunStatus::Preparing => i18n::tr("game_button.preparing"),
@@ -865,6 +1046,9 @@ impl GameView {
             self.status_chip.set_label(&i18n::tr("game_button.running"));
             self.status_chip.set_visible(true);
         } else {
+            self.log_status_chip.set_label(&i18n::tr("gtk_ui.live_log_idle"));
+            self.log_status_chip.remove_css_class("accent-chip");
+            self.log_status_chip.add_css_class("meta-chip");
             self.primary_btn.set_sensitive(true);
             match btn_type {
                 ActionButtonType::Launch => {
@@ -1164,7 +1348,10 @@ fn build_overflow_menu_model() -> gio::Menu {
         Some(&i18n::tr("game_settings.manage.open_prefix_folder")),
         Some("game.open_prefix"),
     );
-    menu_sec2.append(Some("Screenshots"), Some("game.open_screenshots"));
+    menu_sec2.append(
+        Some(&i18n::tr("gtk_ui.screenshots_title")),
+        Some("game.open_screenshots"),
+    );
     menu_sec2.append(
         Some(&i18n::tr("game_settings.manage.open_engine_log")),
         Some("game.open_logs"),

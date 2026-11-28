@@ -20,15 +20,14 @@ pub enum QueueJobKind {
 impl QueueJobKind {
     pub fn label_key(&self) -> &'static str {
         match self {
-            Self::GameDownload => "downloads.kind_game_download",
-            Self::GameUpdate => "downloads.kind_game_update",
-            Self::GamePreload => "downloads.kind_game_preload",
-            Self::GameRepair => "downloads.kind_game_repair",
-            Self::RunnerDownload => "downloads.kind_runner_download",
-            Self::SteamrtDownload => "downloads.kind_steamrt_download",
-            Self::Steamrt4Download => "downloads.kind_steamrt4_download",
-            Self::XxmiDownload => "downloads.kind_xxmi_download",
-            Self::ExtrasDownload => "downloads.kind_extras_download",
+            Self::GameDownload => "downloads_page.kind.download",
+            Self::GameUpdate => "downloads_page.kind.update",
+            Self::GamePreload => "downloads_page.kind.preload",
+            Self::GameRepair => "downloads_page.kind.repair",
+            Self::RunnerDownload | Self::SteamrtDownload | Self::Steamrt4Download => {
+                "downloads_page.kind.runner"
+            }
+            Self::XxmiDownload | Self::ExtrasDownload => "downloads_page.kind.extra",
         }
     }
 }

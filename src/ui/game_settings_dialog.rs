@@ -623,7 +623,7 @@ pub fn present_game_settings_dialog(
             .build();
         let admin_row = adw::SwitchRow::builder()
             .use_markup(false)
-            .title("Require Admin")
+            .title(&i18n::tr("gtk_ui.xxmi_require_admin"))
             .active(xx.require_admin)
             .build();
         let cache_row = adw::SwitchRow::builder()
@@ -633,11 +633,11 @@ pub fn present_game_settings_dialog(
             .active(xx.cache_shaders > 0)
             .build();
         let init_delay = adw::SpinRow::with_range(0.0, 10000.0, 50.0);
-        init_delay.set_title("DLL Init Delay (ms)");
+        init_delay.set_title(&i18n::tr("gtk_ui.xxmi_dll_init_delay"));
         init_delay.set_value(xx.dll_init_delay as f64);
 
         let close_delay = adw::SpinRow::with_range(0.0, 10000.0, 50.0);
-        close_delay.set_title("Close Delay (ms)");
+        close_delay.set_title(&i18n::tr("gtk_ui.xxmi_close_delay"));
         close_delay.set_value(xx.close_delay as f64);
 
         let warn_spin = adw::SpinRow::with_range(0.0, 5.0, 1.0);
@@ -919,7 +919,7 @@ pub fn present_game_settings_dialog(
 
     let ss_row = adw::ActionRow::builder()
         .use_markup(false)
-        .title("Screenshots")
+        .title(&i18n::tr("gtk_ui.screenshots_title"))
         .activatable(true)
         .build();
     ss_row.add_suffix(&gtk::Image::from_icon_name("folder-pictures-symbolic"));

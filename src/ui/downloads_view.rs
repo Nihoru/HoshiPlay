@@ -33,6 +33,7 @@ pub struct DownloadsView {
     active_card: gtk::Box,
     active_bg: gtk::Picture,
     last_active_bg_url: Rc<RefCell<String>>,
+    active_kind_key: Rc<RefCell<Option<&'static str>>>,
     active_title: gtk::Label,
     active_phase: gtk::Label,
     active_bar: gtk::ProgressBar,
@@ -332,6 +333,7 @@ impl DownloadsView {
             active_card,
             active_bg,
             last_active_bg_url: Rc::new(RefCell::new(String::new())),
+            active_kind_key: Rc::new(RefCell::new(None)),
             active_title,
             active_phase,
             active_bar,
@@ -464,6 +466,7 @@ impl DownloadsView {
         if let Some(run) = st.running.first() {
             self.active_card.set_visible(true);
             self.active_title.set_label(&run.name);
+            *self.active_kind_key.borrow_mut() = Some(run.kind.label_key());
             let can_pause = matches!(
                 run.kind,
                 crate::backend::download_queue::QueueJobKind::GameDownload
@@ -484,6 +487,7 @@ impl DownloadsView {
             }
         } else {
             self.active_card.set_visible(false);
+            *self.active_kind_key.borrow_mut() = None;
             self.history.borrow_mut().clear();
             *self.last_progress.borrow_mut() = None;
         }
@@ -524,7 +528,7 @@ impl DownloadsView {
             let row = adw::ActionRow::builder()
                 .use_markup(false)
                 .title(&job.name)
-                .subtitle(&status_txt)
+                .subtitle(&format!("{status_txt}  •  {}", i18n::tr(job.kind.label_key())))
                 .build();
             let rm_btn = gtk::Button::builder()
                 .icon_name("window-close-symbolic")
@@ -577,8 +581,12 @@ impl DownloadsView {
         } else {
             0.0
         };
-        self.active_phase
-            .set_label(&format!("{phase_name} ({:.1}%)", frac * 100.0));
+        let phase_lbl = if let Some(kk) = *self.active_kind_key.borrow() {
+            format!("{}  •  {phase_name} ({:.1}%)", i18n::tr(kk), frac * 100.0)
+        } else {
+            format!("{phase_name} ({:.1}%)", frac * 100.0)
+        };
+        self.active_phase.set_label(&phase_lbl);
         self.active_bar.set_fraction(frac);
         self.active_stats.set_label(&format!(
             "{} / {}   •   {}: {}   •   {}: {}   •   {} {}",
@@ -601,11 +609,15 @@ impl DownloadsView {
         can_up: bool,
         can_down: bool,
     ) -> adw::ActionRow {
-        let sub = if is_paused {
-            i18n::tr("downloads_page.status.paused")
-        } else {
-            i18n::tr("downloads_page.status.queued")
-        };
+        let sub = format!(
+            "{}  •  {}",
+            if is_paused {
+                i18n::tr("downloads_page.status.paused")
+            } else {
+                i18n::tr("downloads_page.status.queued")
+            },
+            i18n::tr(job.kind.label_key())
+        );
         let row = adw::ActionRow::builder()
             .use_markup(false)
             .title(&job.name)

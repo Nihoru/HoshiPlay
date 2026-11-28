@@ -18,7 +18,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for CoverPicture {
-        const NAME: &'static str = "TwintailCoverPicture";
+        const NAME: &'static str = "HoshiPlayCoverPicture";
         type Type = super::CoverPicture;
         type ParentType = gtk::Widget;
     }
