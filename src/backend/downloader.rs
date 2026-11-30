@@ -228,9 +228,18 @@ pub fn run_queued_job(app: Arc<AppCore>, job: QueueJob) -> QueueJobOutcome {
 
 fn run_game_download(app: Arc<AppCore>, payload: DownloadGamePayload) -> QueueJobOutcome {
     let Some(install) = app.get_install(&payload.install) else {
+        log::warn!("Download failed: install not found: {}", payload.install);
         return QueueJobOutcome::Failed;
     };
     let Some(gm) = app.get_game_manifest_by_id(&install.manifest_id) else {
+        log::warn!("Download failed: manifest not found for install {}", install.id);
+        app.show_dialog(
+            "error",
+            crate::config::APP_NAME,
+            "dialogs.game_download_error",
+            None,
+            Some(&[("install_name", &install.name)]),
+        );
         return QueueJobOutcome::Failed;
     };
     let Some(ver) = gm
@@ -238,6 +247,18 @@ fn run_game_download(app: Arc<AppCore>, payload: DownloadGamePayload) -> QueueJo
         .iter()
         .find(|v| v.metadata.version == install.version)
     else {
+        log::warn!(
+            "Download failed: version {} not found in manifest for {}",
+            install.version,
+            install.id
+        );
+        app.show_dialog(
+            "error",
+            crate::config::APP_NAME,
+            "dialogs.game_download_error",
+            None,
+            Some(&[("install_name", &install.name)]),
+        );
         return QueueJobOutcome::Failed;
     };
     let Some(mode) = classify_download_mode(&gm.biz, &ver.metadata.download_mode) else {
@@ -415,9 +436,18 @@ fn run_game_download(app: Arc<AppCore>, payload: DownloadGamePayload) -> QueueJo
 
 fn run_game_update(app: Arc<AppCore>, payload: DownloadGamePayload) -> QueueJobOutcome {
     let Some(install) = app.get_install(&payload.install) else {
+        log::warn!("Update failed: install not found: {}", payload.install);
         return QueueJobOutcome::Failed;
     };
     let Some(gm) = app.get_game_manifest_by_id(&install.manifest_id) else {
+        log::warn!("Update failed: manifest not found for install {}", install.id);
+        app.show_dialog(
+            "error",
+            crate::config::APP_NAME,
+            "dialogs.game_download_error",
+            None,
+            Some(&[("install_name", &install.name)]),
+        );
         return QueueJobOutcome::Failed;
     };
     let target_ver_str = payload
@@ -431,6 +461,18 @@ fn run_game_update(app: Arc<AppCore>, payload: DownloadGamePayload) -> QueueJobO
         .iter()
         .find(|v| v.metadata.version == target_ver_str)
     else {
+        log::warn!(
+            "Update failed: target version {} not found in manifest for {}",
+            target_ver_str,
+            install.id
+        );
+        app.show_dialog(
+            "error",
+            crate::config::APP_NAME,
+            "dialogs.game_download_error",
+            None,
+            Some(&[("install_name", &install.name)]),
+        );
         return QueueJobOutcome::Failed;
     };
     let Some(mode) = classify_download_mode(&gm.biz, &target_ver.metadata.download_mode) else {
@@ -927,48 +969,6 @@ fn run_game_preload(app: Arc<AppCore>, payload: DownloadGamePayload) -> QueueJob
     outcome
 }
 
-fn run_game_repair(app: Arc<AppCore>, payload: DownloadGamePayload) -> QueueJobOutcome {
-    let Some(install) = app.get_install(&payload.install) else {
-        return QueueJobOutcome::Failed;
-    };
-    let Some(gm) = app.get_game_manifest_by_id(&install.manifest_id) else {
-        return QueueJobOutcome::Failed;
-    };
-    let Some(ver) = gm
-        .game_versions
-        .iter()
-        .find(|v| v.metadata.version == install.version)
-    else {
-        return QueueJobOutcome::Failed;
-    };
-    let Some(mode) = classify_download_mode(&gm.biz, &ver.metadata.download_mode) else {
-        app.show_dialog(
-            "error",
-            crate::config::APP_NAME,
-            "dialogs.unsupported_repair_mode",
-            None,
-            None,
-        );
-        return QueueJobOutcome::Failed;
-    };
-
-    let cancel_token = acquire_token(&app, &install.id);
-    let verified = acquire_verified(&app, &install.id);
-    let keep_files = Arc::new(Mutex::new(HashSet::<String>::new()));
-    let pt = ProgressThrottle::new(
-        Arc::clone(&app),
-        install.id.clone(),
-        install.name.clone(),
-        false,
-        true,
-        false,
-    );
-
-    let full_files = pick_full_game_files(&gm, ver, &payload.region);
-    let audio_files = pick_full_audio_files(ver, &payload.lang);
-
-    let ok = match mode {
-        DownloadModeKind::Zipped => app.block_on(async {
 /// Sophon repair manifests are downloaded by fischl with a `Range` request even
 /// for a fresh file. The HoYo CDN can stall such requests indefinitely, leaving
 /// a truncated `repairing/manifest_*` behind. Every following repair then tries
@@ -1055,6 +1055,69 @@ async fn prefetch_sophon_manifest(url: &str, game_dir: &str, cancel: &Arc<Atomic
     false
 }
 
+fn run_game_repair(app: Arc<AppCore>, payload: DownloadGamePayload) -> QueueJobOutcome {
+    let Some(install) = app.get_install(&payload.install) else {
+        log::warn!("Repair failed: install not found: {}", payload.install);
+        return QueueJobOutcome::Failed;
+    };
+    let Some(gm) = app.get_game_manifest_by_id(&install.manifest_id) else {
+        log::warn!("Repair failed: manifest not found for install {}", install.id);
+        app.show_dialog(
+            "error",
+            crate::config::APP_NAME,
+            "dialogs.game_repair_error",
+            None,
+            Some(&[("install_name", &install.name)]),
+        );
+        return QueueJobOutcome::Failed;
+    };
+    let Some(ver) = gm
+        .game_versions
+        .iter()
+        .find(|v| v.metadata.version == install.version)
+    else {
+        log::warn!(
+            "Repair failed: version {} not found in manifest for {}",
+            install.version,
+            install.id
+        );
+        app.show_dialog(
+            "error",
+            crate::config::APP_NAME,
+            "dialogs.game_repair_error",
+            None,
+            Some(&[("install_name", &install.name)]),
+        );
+        return QueueJobOutcome::Failed;
+    };
+    let Some(mode) = classify_download_mode(&gm.biz, &ver.metadata.download_mode) else {
+        app.show_dialog(
+            "error",
+            crate::config::APP_NAME,
+            "dialogs.unsupported_repair_mode",
+            None,
+            None,
+        );
+        return QueueJobOutcome::Failed;
+    };
+
+    let cancel_token = acquire_token(&app, &install.id);
+    let verified = acquire_verified(&app, &install.id);
+    let keep_files = Arc::new(Mutex::new(HashSet::<String>::new()));
+    let pt = ProgressThrottle::new(
+        Arc::clone(&app),
+        install.id.clone(),
+        install.name.clone(),
+        false,
+        true,
+        false,
+    );
+
+    let full_files = pick_full_game_files(&gm, ver, &payload.region);
+    let audio_files = pick_full_audio_files(ver, &payload.lang);
+
+    let ok = match mode {
+        DownloadModeKind::Zipped => app.block_on(async {
             for f in &full_files {
                 if cancel_token.load(Ordering::Relaxed) {
                     return false;
@@ -1102,6 +1165,10 @@ async fn prefetch_sophon_manifest(url: &str, game_dir: &str, cancel: &Arc<Atomic
                 if cancel_token.load(Ordering::Relaxed) {
                     return false;
                 }
+                if !prefetch_sophon_manifest(&f.file_url, &install.directory, &cancel_token).await {
+                    log::warn!("Repair: cannot fetch game manifest {}", f.file_url);
+                    return false;
+                }
                 let ptc = pt.clone();
                 if !<Game as Sophon>::repair_game(
                     f.file_url.clone(),
@@ -1120,6 +1187,10 @@ async fn prefetch_sophon_manifest(url: &str, game_dir: &str, cancel: &Arc<Atomic
             }
             for a in &audio_files {
                 if cancel_token.load(Ordering::Relaxed) {
+                    return false;
+                }
+                if !prefetch_sophon_manifest(&a.file_url, &install.directory, &cancel_token).await {
+                    log::warn!("Repair: cannot fetch audio manifest {}", a.file_url);
                     return false;
                 }
                 let ptc = pt.clone();
@@ -1165,10 +1236,6 @@ async fn prefetch_sophon_manifest(url: &str, game_dir: &str, cancel: &Arc<Atomic
                 ))
             } else {
                 false
-                if !prefetch_sophon_manifest(&f.file_url, &install.directory, &cancel_token).await {
-                    log::warn!("Repair: cannot fetch game manifest {}", f.file_url);
-                    return false;
-                }
             }
         }
         DownloadModeKind::Kuro => {
@@ -1189,10 +1256,6 @@ async fn prefetch_sophon_manifest(url: &str, game_dir: &str, cancel: &Arc<Atomic
                         Some(Arc::clone(&cancel_token)),
                         Some(Arc::clone(&verified)),
                         Some(Arc::clone(&keep_files)),
-                if !prefetch_sophon_manifest(&a.file_url, &install.directory, &cancel_token).await {
-                    log::warn!("Repair: cannot fetch audio manifest {}", a.file_url);
-                    return false;
-                }
                     )
                     .await;
                     if res && !cancel_token.load(Ordering::Relaxed) {
@@ -1370,7 +1433,20 @@ pub fn enqueue_game_download(
         .lock()
         .unwrap()
         .clone()
-        .ok_or_else(|| "Queue not initialized".to_string())?;
+        .ok_or_else(|| "Queue not initialized".to_string());
+    let q = match q {
+        Ok(q) => q,
+        Err(e) => {
+            app.show_dialog(
+                "error",
+                crate::config::APP_NAME,
+                "dialogs.game_download_error",
+                None,
+                Some(&[("install_name", install_id)]),
+            );
+            return Err(e);
+        }
+    };
     if q.has_job_for_id(install_id) {
         app.show_dialog(
             "warning",
@@ -1395,9 +1471,23 @@ pub fn enqueue_game_download(
 
 pub fn enqueue_game_update(app: &AppCore, install_id: &str) -> Result<String, String> {
     let Some(install) = app.get_install(install_id) else {
+        app.show_dialog(
+            "error",
+            crate::config::APP_NAME,
+            "dialogs.game_download_error",
+            None,
+            Some(&[("install_name", install_id)]),
+        );
         return Err("Install not found".to_string());
     };
     let Some(gm) = app.get_game_manifest_by_id(&install.manifest_id) else {
+        app.show_dialog(
+            "error",
+            crate::config::APP_NAME,
+            "dialogs.game_download_error",
+            None,
+            Some(&[("install_name", &install.name)]),
+        );
         return Err("Manifest not found".to_string());
     };
     let q = app
@@ -1406,7 +1496,20 @@ pub fn enqueue_game_update(app: &AppCore, install_id: &str) -> Result<String, St
         .lock()
         .unwrap()
         .clone()
-        .ok_or_else(|| "Queue not initialized".to_string())?;
+        .ok_or_else(|| "Queue not initialized".to_string());
+    let q = match q {
+        Ok(q) => q,
+        Err(e) => {
+            app.show_dialog(
+                "error",
+                crate::config::APP_NAME,
+                "dialogs.game_download_error",
+                None,
+                Some(&[("install_name", &install.name)]),
+            );
+            return Err(e);
+        }
+    };
     if q.has_job_for_id(install_id) {
         app.show_dialog(
             "warning",
@@ -1431,9 +1534,23 @@ pub fn enqueue_game_update(app: &AppCore, install_id: &str) -> Result<String, St
 
 pub fn enqueue_game_preload(app: &AppCore, install_id: &str) -> Result<String, String> {
     let Some(install) = app.get_install(install_id) else {
+        app.show_dialog(
+            "error",
+            crate::config::APP_NAME,
+            "dialogs.preload_error",
+            None,
+            Some(&[("install_name", install_id)]),
+        );
         return Err("Install not found".to_string());
     };
     let Some(gm) = app.get_game_manifest_by_id(&install.manifest_id) else {
+        app.show_dialog(
+            "error",
+            crate::config::APP_NAME,
+            "dialogs.preload_error",
+            None,
+            Some(&[("install_name", &install.name)]),
+        );
         return Err("Manifest not found".to_string());
     };
     if !is_preload_available(&install, &gm) {
@@ -1452,7 +1569,20 @@ pub fn enqueue_game_preload(app: &AppCore, install_id: &str) -> Result<String, S
         .lock()
         .unwrap()
         .clone()
-        .ok_or_else(|| "Queue not initialized".to_string())?;
+        .ok_or_else(|| "Queue not initialized".to_string());
+    let q = match q {
+        Ok(q) => q,
+        Err(e) => {
+            app.show_dialog(
+                "error",
+                crate::config::APP_NAME,
+                "dialogs.preload_error",
+                None,
+                Some(&[("install_name", &install.name)]),
+            );
+            return Err(e);
+        }
+    };
     if q.has_job_for_id(install_id) {
         app.show_dialog(
             "warning",
@@ -1477,9 +1607,23 @@ pub fn enqueue_game_preload(app: &AppCore, install_id: &str) -> Result<String, S
 
 pub fn enqueue_game_repair(app: &AppCore, install_id: &str) -> Result<String, String> {
     let Some(install) = app.get_install(install_id) else {
+        app.show_dialog(
+            "error",
+            crate::config::APP_NAME,
+            "dialogs.game_repair_error",
+            None,
+            Some(&[("install_name", install_id)]),
+        );
         return Err("Install not found".to_string());
     };
     let Some(gm) = app.get_game_manifest_by_id(&install.manifest_id) else {
+        app.show_dialog(
+            "error",
+            crate::config::APP_NAME,
+            "dialogs.game_repair_error",
+            None,
+            Some(&[("install_name", &install.name)]),
+        );
         return Err("Manifest not found".to_string());
     };
     let q = app
@@ -1488,7 +1632,20 @@ pub fn enqueue_game_repair(app: &AppCore, install_id: &str) -> Result<String, St
         .lock()
         .unwrap()
         .clone()
-        .ok_or_else(|| "Queue not initialized".to_string())?;
+        .ok_or_else(|| "Queue not initialized".to_string());
+    let q = match q {
+        Ok(q) => q,
+        Err(e) => {
+            app.show_dialog(
+                "error",
+                crate::config::APP_NAME,
+                "dialogs.game_repair_error",
+                None,
+                Some(&[("install_name", &install.name)]),
+            );
+            return Err(e);
+        }
+    };
     if q.has_job_for_id(install_id) {
         app.show_dialog(
             "warning",
