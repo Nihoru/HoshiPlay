@@ -178,12 +178,19 @@
 }
 
 .downloads-banner-fade {
+    border-radius: 13px;
     background: linear-gradient(
-        to right,
-        alpha(@card_bg_color, 0.35) 0%,
-        alpha(@card_bg_color, 0.88) 55%,
+        to bottom,
+        alpha(@card_bg_color, 0.10) 0%,
+        alpha(@card_bg_color, 0.30) 42%,
+        alpha(@card_bg_color, 0.88) 82%,
         @card_bg_color 100%
     );
+}
+
+.downloads-chart {
+    background-color: alpha(@window_fg_color, 0.035);
+    border-radius: 8px;
 }
 
 .disk-bar-bg {

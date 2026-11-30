@@ -6,8 +6,8 @@ use crate::i18n;
 use crate::models::{ActionButtonType, GameManifest, GameRunStatus, LauncherInstall};
 use crate::ui::game_settings_dialog::present_game_settings_dialog;
 use crate::ui::{
-    format_eta, format_last_played, format_playtime, format_speed, load_image_from_url,
-    load_picture_from_url, show_alert, show_confirm,
+    format_last_played, format_playtime, format_speed, load_image_from_url,
+    load_picture_from_url, show_alert, show_confirm, ProgressMetrics,
 };
 use gtk4 as gtk;
 use gtk::{gio, prelude::*};
@@ -27,6 +27,7 @@ pub struct GameView {
     run_status_dirty: Rc<Cell<bool>>,
     queue_state: Rc<RefCell<Option<QueueStatePayload>>>,
     last_progress: Rc<RefCell<Option<DownloadProgressInfo>>>,
+    metrics: Rc<RefCell<ProgressMetrics>>,
     hero_pic: gtk::Picture,
     last_bg_url: Rc<RefCell<String>>,
     game_icon: gtk::Image,
@@ -313,13 +314,23 @@ impl GameView {
             .orientation(gtk::Orientation::Horizontal)
             .spacing(8)
             .build();
+        // Keep the requested size of this card constant. GtkStack measures all
+        // of its children even when another page is visible, so changing text
+        // here would resize the toplevel on every progress tick (visible as
+        // window jitter under tiling WMs such as niri).
         let transfer_phase = gtk::Label::builder()
             .halign(gtk::Align::Start)
             .hexpand(true)
+            .width_chars(20)
+            .max_width_chars(20)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["heading"])
             .build();
         let transfer_stats = gtk::Label::builder()
             .halign(gtk::Align::End)
+            .width_chars(64)
+            .max_width_chars(64)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["caption", "mono", "dim-value"])
             .build();
         t_top.append(&transfer_phase);
@@ -456,6 +467,7 @@ impl GameView {
             run_status_dirty: Rc::new(Cell::new(false)),
             queue_state: Rc::new(RefCell::new(None)),
             last_progress: Rc::new(RefCell::new(None)),
+            metrics: Rc::new(RefCell::new(ProgressMetrics::default())),
             hero_pic,
             last_bg_url: Rc::new(RefCell::new(String::new())),
             game_icon,
@@ -1228,6 +1240,11 @@ impl GameView {
             } else {
                 0.0
             };
+            let (net, disk, eta) = {
+                let mut rate = self.metrics.borrow_mut();
+                rate.update(p, cur);
+                rate.display(p, cur, tot)
+            };
             self.transfer_phase
                 .set_label(&format!("{phase_name} — {:.1}%", frac * 100.0));
             self.transfer_bar.set_fraction(frac);
@@ -1236,11 +1253,11 @@ impl GameView {
                 fischl::utils::prettify_bytes(cur),
                 fischl::utils::prettify_bytes(tot),
                 i18n::tr("downloads_page.network"),
-                format_speed(p.speed),
+                format_speed(net),
                 i18n::tr("downloads_page.disk"),
-                format_speed(p.disk),
+                format_speed(disk),
                 i18n::tr("downloads_page.estimate_label"),
-                format_eta(cur, tot, p.speed)
+                eta
             ));
         } else {
             self.transfer_phase.set_label(&i18n::tr("gtk_ui.preparing"));

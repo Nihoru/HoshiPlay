@@ -300,17 +300,30 @@ pub fn load_cover_from_url(
     cover: &cover_picture::CoverPicture,
     url: String,
 ) {
+    load_cover_from_url_sized(app, cover, url, (640, 360));
+}
+
+pub fn load_cover_from_url_sized(
+    app: &Arc<AppCore>,
+    cover: &cover_picture::CoverPicture,
+    url: String,
+    max_size: (u32, u32),
+) {
     if url.is_empty() {
         cover.set_texture(None);
         return;
     }
     let weak = cover.downgrade();
-    app.images
-        .load_texture_sized(app.rt.handle(), url, Some((640, 360)), move |tex_opt| {
+    app.images.load_texture_sized(
+        app.rt.handle(),
+        url,
+        Some(max_size),
+        move |tex_opt| {
             if let Some(c) = weak.upgrade() {
                 c.set_texture(tex_opt);
             }
-        });
+        },
+    );
 }
 
 pub fn load_image_from_url(app: &Arc<AppCore>, image: &gtk::Image, url: String) {
@@ -360,6 +373,73 @@ pub fn format_last_played(raw: &str) -> String {
         }
     }
     trimmed.to_string()
+}
+
+/// Smoothed throughput measured from reported progress.
+///
+/// fischl's own net/disk counters can spike when a partially downloaded file
+/// is resumed, so they are only used to split the measured total, never as the
+/// total itself.
+#[derive(Default)]
+pub struct ProgressMetrics {
+    job: String,
+    phase: u8,
+    at: Option<std::time::Instant>,
+    progress: u64,
+    ema: f64,
+}
+
+impl ProgressMetrics {
+    /// Feed one progress update and return the smoothed bytes/second.
+    pub fn update(
+        &mut self,
+        info: &crate::app::DownloadProgressInfo,
+        current: u64,
+    ) -> f64 {
+        let now = std::time::Instant::now();
+        if self.job != info.job_id || self.phase != info.phase {
+            self.job = info.job_id.clone();
+            self.phase = info.phase;
+            self.at = Some(now);
+            self.progress = current;
+            self.ema = 0.0;
+        } else if let Some(at) = self.at {
+            let dt = now.duration_since(at).as_secs_f64();
+            if dt >= 0.2 {
+                let delta = current.saturating_sub(self.progress) as f64;
+                let instant = delta / dt;
+                self.ema = if self.ema <= 0.0 {
+                    instant
+                } else {
+                    0.25 * instant + 0.75 * self.ema
+                };
+                self.at = Some(now);
+                self.progress = current;
+            }
+        }
+        self.ema
+    }
+
+    /// Network/disk split and ETA derived from the measured total rate.
+    pub fn display(&self, info: &crate::app::DownloadProgressInfo, current: u64, total: u64) -> (u64, u64, String) {
+        let rate = self.ema;
+        let net = if rate > 0.0 {
+            info.speed.min(rate.ceil() as u64)
+        } else {
+            info.speed
+        };
+        let disk = if rate > 0.0 {
+            info.disk.min((rate * 2.5).ceil() as u64)
+        } else {
+            info.disk
+        };
+        let eta = if rate > 1.0 && total > current {
+            format_eta(current, total, rate.ceil() as u64)
+        } else {
+            "—".to_string()
+        };
+        (net, disk, eta)
+    }
 }
 
 pub fn format_speed(bytes_per_sec: u64) -> String {

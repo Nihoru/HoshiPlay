@@ -2,7 +2,10 @@ use crate::app::{AppCore, DownloadProgressInfo};
 use crate::backend::download_queue::{QueueJobStatus, QueueJobView, QueueStatePayload};
 use crate::backend::downloader;
 use crate::i18n;
-use crate::ui::{format_eta, format_speed, load_picture_from_url, show_confirm};
+use crate::ui::cover_picture::CoverPicture;
+use crate::ui::{
+    format_speed, load_cover_from_url_sized, show_confirm, ProgressMetrics,
+};
 use gtk4 as gtk;
 use gtk::prelude::*;
 use libadwaita as adw;
@@ -25,14 +28,16 @@ pub struct DownloadsView {
     queue_state: Rc<RefCell<Option<QueueStatePayload>>>,
     last_progress: Rc<RefCell<Option<DownloadProgressInfo>>>,
     history: Rc<RefCell<VecDeque<SpeedSample>>>,
+    rate: Rc<RefCell<ProgressMetrics>>,
     title_lbl: gtk::Label,
     sub_lbl: gtk::Label,
     pause_all_btn: gtk::Button,
     clear_done_btn: gtk::Button,
     empty_status: adw::StatusPage,
     active_card: gtk::Box,
-    active_bg: gtk::Picture,
+    active_bg: CoverPicture,
     last_active_bg_url: Rc<RefCell<String>>,
+    active_job_id: Rc<RefCell<Option<String>>>,
     active_kind_key: Rc<RefCell<Option<&'static str>>>,
     active_title: gtk::Label,
     active_phase: gtk::Label,
@@ -81,9 +86,13 @@ impl DownloadsView {
             .halign(gtk::Align::Start)
             .css_classes(["title-2"])
             .build();
+        // Fixed natural widths keep the toplevel's requested size constant
+        // while the text changes. Tiling compositors (niri) otherwise resize
+        // the window on every progress update and it visibly twitches.
         let sub_lbl = gtk::Label::builder()
             .label(&i18n::tr("downloads_page.no_active_downloads_sub"))
             .halign(gtk::Align::Start)
+            .width_chars(48)
             .css_classes(["caption", "dim-label"])
             .build();
         title_col.append(&title_lbl);
@@ -118,13 +127,13 @@ impl DownloadsView {
             .visible(false)
             .build();
 
-        let banner_overlay = gtk::Overlay::builder().height_request(130).build();
-        let active_bg = gtk::Picture::builder()
-            .content_fit(gtk::ContentFit::Cover)
-            .can_shrink(true)
-            .hexpand(true)
-            .vexpand(true)
-            .build();
+        // The cover is a custom widget with a fixed height: a plain
+        // GtkPicture reports the artwork's natural size and would make the
+        // banner grow to several hundred pixels tall.
+        let banner_overlay = gtk::Overlay::builder().hexpand(true).build();
+        let active_bg = CoverPicture::new(240, 480, 164);
+        active_bg.set_hexpand(true);
+        active_bg.set_corner_radius(13.0);
         banner_overlay.set_child(Some(&active_bg));
         let fade = gtk::Box::builder()
             .css_classes(["downloads-banner-fade"])
@@ -139,9 +148,9 @@ impl DownloadsView {
             .spacing(14)
             .margin_start(18)
             .margin_end(18)
-            .margin_top(14)
-            .margin_bottom(14)
-            .valign(gtk::Align::Center)
+            .margin_top(12)
+            .margin_bottom(16)
+            .valign(gtk::Align::End)
             .build();
         let left_info = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -150,11 +159,21 @@ impl DownloadsView {
             .valign(gtk::Align::Center)
             .build();
         let active_title = gtk::Label::builder()
-            .halign(gtk::Align::Start)
+            .halign(gtk::Align::Fill)
+            .hexpand(true)
+            .xalign(0.0)
+            .width_chars(28)
+            .max_width_chars(28)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["title-2"])
             .build();
         let active_phase = gtk::Label::builder()
-            .halign(gtk::Align::Start)
+            .halign(gtk::Align::Fill)
+            .hexpand(true)
+            .xalign(0.0)
+            .width_chars(42)
+            .max_width_chars(42)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["caption", "accent"])
             .build();
         left_info.append(&active_title);
@@ -192,8 +211,12 @@ impl DownloadsView {
             .spacing(12)
             .build();
         let active_stats = gtk::Label::builder()
-            .halign(gtk::Align::Start)
+            .halign(gtk::Align::Fill)
             .hexpand(true)
+            .xalign(0.0)
+            .width_chars(64)
+            .max_width_chars(64)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["caption", "mono", "dim-value"])
             .build();
         let legend_lbl = gtk::Label::builder()
@@ -208,8 +231,9 @@ impl DownloadsView {
         stats_line.append(&legend_lbl);
 
         let chart_area = gtk::DrawingArea::builder()
-            .height_request(86)
+            .height_request(78)
             .hexpand(true)
+            .css_classes(["downloads-chart"])
             .build();
 
         body_pad.append(&active_bar);
@@ -249,13 +273,13 @@ impl DownloadsView {
             let fg = area.color();
             let accent = probe_draw.color();
 
+            let top = 5.0;
+            let bottom = h - 5.0;
+
             cr.set_line_width(1.0);
-            cr.set_source_rgba(fg.red() as f64, fg.green() as f64, fg.blue() as f64, 0.08);
-            for frac in [0.25, 0.5, 0.75] {
-                let y = h * frac;
-                cr.move_to(0.0, y);
-                cr.line_to(w, y);
-            }
+            cr.set_source_rgba(fg.red() as f64, fg.green() as f64, fg.blue() as f64, 0.10);
+            cr.move_to(0.0, bottom);
+            cr.line_to(w, bottom);
             let _ = cr.stroke();
 
             if samples.len() < 2 {
@@ -270,27 +294,26 @@ impl DownloadsView {
 
             let n = samples.len();
             let step = w / (n.saturating_sub(1).max(1) as f64);
+            let y_for = |v: u64| bottom - ((v as f64 / max_val) * (bottom - top));
 
-            cr.move_to(0.0, h);
+            cr.move_to(0.0, bottom);
             for (i, s) in samples.iter().enumerate() {
-                let x = i as f64 * step;
-                let y = h - ((s.net as f64 / max_val) * (h - 6.0));
-                cr.line_to(x, y);
+                cr.line_to(i as f64 * step, y_for(s.net));
             }
-            cr.line_to((n - 1) as f64 * step, h);
+            cr.line_to((n - 1) as f64 * step, bottom);
             cr.close_path();
             cr.set_source_rgba(
                 accent.red() as f64,
                 accent.green() as f64,
                 accent.blue() as f64,
-                0.18,
+                0.12,
             );
             let _ = cr.fill();
 
             cr.set_line_width(2.0);
             for (i, s) in samples.iter().enumerate() {
                 let x = i as f64 * step;
-                let y = h - ((s.net as f64 / max_val) * (h - 6.0));
+                let y = y_for(s.net);
                 if i == 0 {
                     cr.move_to(x, y);
                 } else {
@@ -308,14 +331,14 @@ impl DownloadsView {
             cr.set_line_width(1.5);
             for (i, s) in samples.iter().enumerate() {
                 let x = i as f64 * step;
-                let y = h - ((s.disk as f64 / max_val) * (h - 6.0));
+                let y = y_for(s.disk);
                 if i == 0 {
                     cr.move_to(x, y);
                 } else {
                     cr.line_to(x, y);
                 }
             }
-            cr.set_source_rgba(fg.red() as f64, fg.green() as f64, fg.blue() as f64, 0.50);
+            cr.set_source_rgba(fg.red() as f64, fg.green() as f64, fg.blue() as f64, 0.45);
             let _ = cr.stroke();
         });
 
@@ -325,6 +348,7 @@ impl DownloadsView {
             queue_state: Rc::new(RefCell::new(None)),
             last_progress: Rc::new(RefCell::new(None)),
             history,
+            rate: Rc::new(RefCell::new(ProgressMetrics::default())),
             title_lbl,
             sub_lbl,
             pause_all_btn: pause_all_btn.clone(),
@@ -333,6 +357,7 @@ impl DownloadsView {
             active_card,
             active_bg,
             last_active_bg_url: Rc::new(RefCell::new(String::new())),
+            active_job_id: Rc::new(RefCell::new(None)),
             active_kind_key: Rc::new(RefCell::new(None)),
             active_title,
             active_phase,
@@ -462,11 +487,25 @@ impl DownloadsView {
             || !st.paused_jobs.is_empty()
             || !st.completed.is_empty();
         self.empty_status.set_visible(!any_items);
+        // Keep the subtitle in the layout at a constant width; hiding it would
+        // change the window's requested width while a download is running.
+        let sub_text = if any_items {
+            String::new()
+        } else {
+            i18n::tr("downloads_page.no_active_downloads_sub")
+        };
+        self.sub_lbl.set_label(&sub_text);
 
         if let Some(run) = st.running.first() {
             self.active_card.set_visible(true);
             self.active_title.set_label(&run.name);
             *self.active_kind_key.borrow_mut() = Some(run.kind.label_key());
+            let job_changed = self.active_job_id.borrow().as_deref() != Some(run.id.as_str());
+            if job_changed {
+                *self.active_job_id.borrow_mut() = Some(run.id.clone());
+                self.history.borrow_mut().clear();
+                self.chart_area.set_visible(false);
+            }
             let can_pause = matches!(
                 run.kind,
                 crate::backend::download_queue::QueueJobKind::GameDownload
@@ -483,12 +522,14 @@ impl DownloadsView {
                 .unwrap_or_default();
             if *self.last_active_bg_url.borrow() != bg_url {
                 *self.last_active_bg_url.borrow_mut() = bg_url.clone();
-                load_picture_from_url(&self.app, &self.active_bg, bg_url);
+                load_cover_from_url_sized(&self.app, &self.active_bg, bg_url, (1280, 720));
             }
         } else {
             self.active_card.set_visible(false);
             *self.active_kind_key.borrow_mut() = None;
+            *self.active_job_id.borrow_mut() = None;
             self.history.borrow_mut().clear();
+            self.chart_area.set_visible(false);
             *self.last_progress.borrow_mut() = None;
         }
 
@@ -552,16 +593,6 @@ impl DownloadsView {
 
     pub fn set_progress(&self, info: &DownloadProgressInfo) {
         *self.last_progress.borrow_mut() = Some(info.clone());
-        {
-            let mut h = self.history.borrow_mut();
-            if h.len() >= 60 {
-                h.pop_front();
-            }
-            h.push_back(SpeedSample {
-                net: info.speed,
-                disk: info.disk,
-            });
-        }
         self.active_title.set_label(&info.name);
         let phase_name = match info.phase {
             1 => i18n::tr("gtk_ui.verifying"),
@@ -576,6 +607,28 @@ impl DownloadsView {
         } else {
             (info.progress, info.total)
         };
+
+        // Measure the overall rate from progress itself: during repair most of
+        // the progress comes from locally validated files, so the backend's
+        // network counter alone gives a meaningless ETA (and can spike when a
+        // partial file is resumed).
+        let (net, disk, eta) = {
+            let mut rate = self.rate.borrow_mut();
+            rate.update(info, cur);
+            rate.display(info, cur, tot)
+        };
+
+        {
+            let mut h = self.history.borrow_mut();
+            if h.len() >= 60 {
+                h.pop_front();
+            }
+            h.push_back(SpeedSample { net, disk });
+            // A one-sample chart is just an empty box; show it once there is
+            // an actual line to draw.
+            self.chart_area.set_visible(h.len() >= 2);
+        }
+
         let frac = if tot > 0 {
             (cur as f64 / tot as f64).clamp(0.0, 1.0)
         } else {
@@ -593,11 +646,11 @@ impl DownloadsView {
             fischl::utils::prettify_bytes(cur),
             fischl::utils::prettify_bytes(tot),
             i18n::tr("downloads_page.network"),
-            format_speed(info.speed),
+            format_speed(net),
             i18n::tr("downloads_page.disk"),
-            format_speed(info.disk),
+            format_speed(disk),
             i18n::tr("downloads_page.estimate_label"),
-            format_eta(cur, tot, info.speed),
+            eta,
         ));
         self.chart_area.queue_draw();
     }

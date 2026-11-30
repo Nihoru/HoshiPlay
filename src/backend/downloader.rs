@@ -18,7 +18,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DownloadModeKind {
@@ -969,6 +969,92 @@ fn run_game_repair(app: Arc<AppCore>, payload: DownloadGamePayload) -> QueueJobO
 
     let ok = match mode {
         DownloadModeKind::Zipped => app.block_on(async {
+/// Sophon repair manifests are downloaded by fischl with a `Range` request even
+/// for a fresh file. The HoYo CDN can stall such requests indefinitely, leaving
+/// a truncated `repairing/manifest_*` behind. Every following repair then tries
+/// to resume from that broken file and fails again. Fetch the manifest without
+/// `Range` ourselves and put it where fischl expects it: its downloader sees a
+/// complete file and skips the request entirely.
+async fn prefetch_sophon_manifest(url: &str, game_dir: &str, cancel: &Arc<AtomicBool>) -> bool {
+    let filename = url
+        .split('?')
+        .next()
+        .unwrap_or(url)
+        .replace('\\', "/")
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    if url.is_empty() || filename.is_empty() {
+        return false;
+    }
+
+    let dir = Path::new(game_dir).join("repairing");
+    if fs::create_dir_all(&dir).is_err() {
+        return false;
+    }
+    let dest = dir.join(&filename);
+
+    let Ok(client) = reqwest::Client::builder()
+        .user_agent("lib/fischl-rs")
+        .timeout(Duration::from_secs(90))
+        .build()
+    else {
+        return false;
+    };
+
+    let expected_len = client
+        .head(url)
+        .send()
+        .await
+        .ok()
+        .and_then(|r| {
+            r.headers()
+                .get(reqwest::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok())
+        });
+
+    if let Some(len) = expected_len {
+        if fs::metadata(&dest).map(|m| m.len() == len).unwrap_or(false) {
+            return true;
+        }
+    }
+
+    for _ in 0..3 {
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        let Ok(response) = client.get(url).send().await else {
+            continue;
+        };
+        if !response.status().is_success() {
+            continue;
+        }
+        let Ok(bytes) = response.bytes().await else {
+            continue;
+        };
+        // A truncated response must never be handed to fischl: it would be
+        // cached and resumed by every subsequent attempt.
+        if expected_len.map(|len| bytes.len() as u64 != len).unwrap_or(false) {
+            continue;
+        }
+        if bytes.len() < 4 || bytes[..4] != [0x28, 0xb5, 0x2f, 0xfd] {
+            continue;
+        }
+        let tmp = dir.join(format!("{filename}.part"));
+        if fs::write(&tmp, &bytes).is_err() {
+            continue;
+        }
+        if fs::rename(&tmp, &dest).is_err() {
+            let _ = fs::remove_file(&tmp);
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
             for f in &full_files {
                 if cancel_token.load(Ordering::Relaxed) {
                     return false;
@@ -1079,6 +1165,10 @@ fn run_game_repair(app: Arc<AppCore>, payload: DownloadGamePayload) -> QueueJobO
                 ))
             } else {
                 false
+                if !prefetch_sophon_manifest(&f.file_url, &install.directory, &cancel_token).await {
+                    log::warn!("Repair: cannot fetch game manifest {}", f.file_url);
+                    return false;
+                }
             }
         }
         DownloadModeKind::Kuro => {
@@ -1099,6 +1189,10 @@ fn run_game_repair(app: Arc<AppCore>, payload: DownloadGamePayload) -> QueueJobO
                         Some(Arc::clone(&cancel_token)),
                         Some(Arc::clone(&verified)),
                         Some(Arc::clone(&keep_files)),
+                if !prefetch_sophon_manifest(&a.file_url, &install.directory, &cancel_token).await {
+                    log::warn!("Repair: cannot fetch audio manifest {}", a.file_url);
+                    return false;
+                }
                     )
                     .await;
                     if res && !cancel_token.load(Ordering::Relaxed) {

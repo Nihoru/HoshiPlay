@@ -14,6 +14,7 @@ mod imp {
         pub nat_width: Cell<i32>,
         pub fixed_height: Cell<i32>,
         pub focus_y: Cell<f32>,
+        pub corner_radius: Cell<f32>,
     }
 
     #[glib::object_subclass]
@@ -30,6 +31,7 @@ mod imp {
             self.nat_width.set(264);
             self.fixed_height.set(148);
             self.focus_y.set(0.28);
+            self.corner_radius.set(0.0);
             self.obj().set_overflow(gtk::Overflow::Hidden);
         }
     }
@@ -69,7 +71,13 @@ mod imp {
             let dy = (h - draw_h) * self.focus_y.get().clamp(0.0, 1.0);
 
             snapshot.save();
-            snapshot.push_clip(&gtk::graphene::Rect::new(0.0, 0.0, w, h));
+            let bounds = gtk::graphene::Rect::new(0.0, 0.0, w, h);
+            let radius = self.corner_radius.get();
+            if radius > 0.0 {
+                snapshot.push_rounded_clip(&gtk::gsk::RoundedRect::from_rect(bounds, radius));
+            } else {
+                snapshot.push_clip(&bounds);
+            }
             snapshot.translate(&gtk::graphene::Point::new(dx, dy));
             tex.snapshot(snapshot, draw_w as f64, draw_h as f64);
             snapshot.pop();
@@ -96,6 +104,11 @@ impl CoverPicture {
 
     pub fn set_texture(&self, texture: Option<gtk::gdk::Texture>) {
         *self.imp().texture.borrow_mut() = texture;
+        self.queue_draw();
+    }
+
+    pub fn set_corner_radius(&self, radius: f32) {
+        self.imp().corner_radius.set(radius.max(0.0));
         self.queue_draw();
     }
 }
