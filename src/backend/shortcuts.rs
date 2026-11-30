@@ -222,6 +222,151 @@ fn update_desktop_shortcut(old_desktop_path: &Path, new_name: &str, base_dir: &P
     false
 }
 
+fn shortcut_icon_fallback(app: &AppCore) -> String {
+    let icon_path = app.res_dir.join("launcher-icon.png");
+    if icon_path.exists() {
+        icon_path.to_string_lossy().to_string()
+    } else {
+        "hoshiplay".to_string()
+    }
+}
+
+fn icon_ext_from_bytes(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        "png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "jpg"
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        "gif"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "webp"
+    } else if bytes.starts_with(b"BM") {
+        "bmp"
+    } else if bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
+        "ico"
+    } else {
+        "png"
+    }
+}
+
+fn load_shortcut_icon_bytes(app: &AppCore, icon_source: &str) -> Option<Vec<u8>> {
+    let icon_source = icon_source.trim();
+    if icon_source.is_empty() {
+        return None;
+    }
+    if icon_source.starts_with("http://") || icon_source.starts_with("https://") {
+        let resp = app
+            .rt
+            .block_on(reqwest::get(icon_source))
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let bytes = app.rt.block_on(resp.bytes()).ok()?;
+        if bytes.is_empty() { None } else { Some(bytes.to_vec()) }
+    } else {
+        let p = PathBuf::from(icon_source);
+        let data = fs::read(p).ok()?;
+        if data.is_empty() { None } else { Some(data) }
+    }
+}
+
+fn resolve_shortcut_icon(app: &AppCore, install: &crate::models::LauncherInstall) -> String {
+    let fallback = shortcut_icon_fallback(app);
+    let Some(bytes) = load_shortcut_icon_bytes(app, &install.game_icon) else {
+        return fallback;
+    };
+    let ext = icon_ext_from_bytes(&bytes);
+    let dir = app.data_dir.join("shortcut-icons");
+    if fs::create_dir_all(&dir).is_err() {
+        return fallback;
+    }
+    let path = dir.join(format!("{}.{}", install.id, ext));
+    // Remove stale icon files with different extensions for the same install.
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            let same_stem = p.file_stem().and_then(|s| s.to_str()) == Some(install.id.as_str());
+            if same_stem && p != path {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+    if fs::write(&path, &bytes).is_err() {
+        return fallback;
+    }
+    path.to_string_lossy().to_string()
+}
+
+fn steam_user_dirs(steam_userdata_dir: &Path) -> Vec<PathBuf> {
+    let ignore_folders = ["0", "ac", "anonymous"];
+    let mut dirs_out = Vec::new();
+    if let Ok(entries) = fs::read_dir(steam_userdata_dir) {
+        for entry in entries.flatten() {
+            if entry.metadata().map(|m| m.is_dir()).unwrap_or(false) {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !ignore_folders.contains(&name.as_str()) {
+                    dirs_out.push(entry.path());
+                }
+            }
+        }
+    }
+    dirs_out
+}
+
+fn steam_app_id_for_shortcut(exe: &str, app_name: &str) -> (u32, u64) {
+    let short_id = calculate_app_id(exe, app_name);
+    let big = (short_id as u64) | 0x8000_0000;
+    let grid_id = (big << 32) | 0x0200_0000;
+    (short_id, grid_id)
+}
+
+fn write_steam_grid_artwork_for_user(
+    user_dir: &Path,
+    grid_id: u64,
+    icon_bytes: &[u8],
+    cover_bytes: Option<&[u8]>,
+) {
+    let grid_dir = user_dir.join("config/grid");
+    if fs::create_dir_all(&grid_dir).is_err() {
+        return;
+    }
+    let icon_ext = icon_ext_from_bytes(icon_bytes);
+    let icon_path = grid_dir.join(format!("{grid_id}_icon.{icon_ext}"));
+    let _ = fs::write(icon_path, icon_bytes);
+
+    // Steam grid artwork naming: <id>p.<ext> (portrait), <id>.<ext> (capsule),
+    // <id>_hero.<ext>, <id>_logo.<ext>. Provide cover as portrait/capsule/hero for
+    // better coverage across Steam views; icon as logo fallback.
+    if let Some(cover) = cover_bytes {
+        let ext = icon_ext_from_bytes(cover);
+        let _ = fs::write(grid_dir.join(format!("{grid_id}p.{ext}")), cover);
+        let _ = fs::write(grid_dir.join(format!("{grid_id}.{ext}")), cover);
+        let _ = fs::write(grid_dir.join(format!("{grid_id}_hero.{ext}")), cover);
+    }
+    let _ = fs::write(grid_dir.join(format!("{grid_id}_logo.{icon_ext}")), icon_bytes);
+}
+
+fn install_steam_grid_artwork(
+    app: &AppCore,
+    steam_userdata_dir: &Path,
+    install: &crate::models::LauncherInstall,
+    grid_id: u64,
+) {
+    let Some(icon_bytes) = load_shortcut_icon_bytes(app, &install.game_icon) else {
+        return;
+    };
+    let cover_bytes = load_shortcut_icon_bytes(app, &install.game_background);
+    for user_dir in steam_user_dirs(steam_userdata_dir) {
+        write_steam_grid_artwork_for_user(
+            &user_dir,
+            grid_id,
+            &icon_bytes,
+            cover_bytes.as_deref(),
+        );
+    }
+}
+
 pub fn add_shortcut(app: &AppCore, install_id: &str, shortcut_type: &str) {
     let Some(install) = app.get_install(install_id) else {
         return;
@@ -232,15 +377,10 @@ pub fn add_shortcut(app: &AppCore, install_id: &str, shortcut_type: &str) {
     let exe_str = std::env::current_exe()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| "hoshiplay".to_string());
-    let icon_path = app.res_dir.join("launcher-icon.png");
-    let icon_str = if icon_path.exists() {
-        icon_path.to_string_lossy().to_string()
-    } else {
-        "hoshiplay".to_string()
-    };
 
     match shortcut_type {
         "desktop" => {
+            let icon_str = resolve_shortcut_icon(app, &install);
             let base = home.join(".local/share/applications");
             let file = base.join(format!("{}.desktop", install.name));
             let content = format!(
@@ -280,13 +420,15 @@ pub fn add_shortcut(app: &AppCore, install_id: &str, shortcut_type: &str) {
                 .map(|g| g.paths.exe_filename.as_str())
                 .unwrap_or(&install.custom_exe);
             let launchargs = format!("--install={}", install.id);
+            let icon_str = resolve_shortcut_icon(app, &install);
+            let (app_id, grid_id) = steam_app_id_for_shortcut(exe_key, &install.name);
             let shortcut = Shortcut {
                 order: "",
-                app_id: calculate_app_id(exe_key, &install.name),
+                app_id,
                 app_name: &install.name,
                 exe: &exe_str,
                 start_dir: &install.directory,
-                icon: &install.game_icon,
+                icon: &icon_str,
                 shortcut_path: "",
                 launch_options: &launchargs,
                 is_hidden: false,
@@ -305,6 +447,7 @@ pub fn add_shortcut(app: &AppCore, install_id: &str, shortcut_type: &str) {
 
             if flatpak_steam.exists() {
                 if add_steam_shortcut(&flatpak_steam, &install.name, shortcut.clone()) {
+                    install_steam_grid_artwork(app, &flatpak_steam, &install, grid_id);
                     app.block_on(app.db.update_install_bool(
                         &install.id,
                         "shortcut_is_steam",
@@ -331,6 +474,7 @@ pub fn add_shortcut(app: &AppCore, install_id: &str, shortcut_type: &str) {
 
             if normal_steam.exists() {
                 if add_steam_shortcut(&normal_steam, &install.name, shortcut) {
+                    install_steam_grid_artwork(app, &normal_steam, &install, grid_id);
                     app.block_on(app.db.update_install_bool(
                         &install.id,
                         "shortcut_is_steam",
