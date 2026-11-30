@@ -67,6 +67,8 @@ pub struct GameView {
     log_scroll: gtk::ScrolledWindow,
     log_buffer: gtk::TextBuffer,
     log_has_lines: Rc<std::cell::Cell<bool>>,
+    pending_log: Rc<RefCell<String>>,
+    log_flush_scheduled: Rc<Cell<bool>>,
     empty_status: adw::StatusPage,
     browse_btn: gtk::Button,
     scroll: gtk::ScrolledWindow,
@@ -507,6 +509,8 @@ impl GameView {
             log_scroll,
             log_buffer,
             log_has_lines: Rc::new(std::cell::Cell::new(false)),
+            pending_log: Rc::new(RefCell::new(String::new())),
+            log_flush_scheduled: Rc::new(Cell::new(false)),
             empty_status,
             browse_btn,
             scroll,
@@ -830,18 +834,44 @@ impl GameView {
         if self.install_id.borrow().as_deref() != Some(iid) {
             return;
         }
+        // Coalesce bursts of log lines: games can emit thousands of lines per
+        // second and updating the TextBuffer for each one is expensive. The
+        // event queue is drained quickly, then one buffer update happens per
+        // main-loop idle iteration.
+        {
+            let mut pending = self.pending_log.borrow_mut();
+            if !pending.is_empty() {
+                pending.push('\n');
+            }
+            pending.push_str(line);
+        }
+        if !self.log_flush_scheduled.replace(true) {
+            let v = self.clone();
+            gtk::glib::idle_add_local_once(move || v.flush_pending_log());
+        }
+    }
+
+    fn flush_pending_log(&self) {
+        self.log_flush_scheduled.set(false);
+        let text = {
+            let mut pending = self.pending_log.borrow_mut();
+            if pending.is_empty() {
+                return;
+            }
+            std::mem::take(&mut *pending)
+        };
         if !self.log_has_lines.get() {
-            self.log_buffer.set_text(line);
+            self.log_buffer.set_text(&text);
             self.log_has_lines.set(true);
         } else {
             let mut end = self.log_buffer.end_iter();
-            self.log_buffer.insert(&mut end, &format!("\n{line}"));
-            let lines = self.log_buffer.line_count();
-            if lines > 400 {
-                let mut start = self.log_buffer.start_iter();
-                if let Some(mut cut) = self.log_buffer.iter_at_line(lines - 400) {
-                    self.log_buffer.delete(&mut start, &mut cut);
-                }
+            self.log_buffer.insert(&mut end, &format!("\n{text}"));
+        }
+        let lines = self.log_buffer.line_count();
+        if lines > 400 {
+            let mut start = self.log_buffer.start_iter();
+            if let Some(mut cut) = self.log_buffer.iter_at_line(lines - 400) {
+                self.log_buffer.delete(&mut start, &mut cut);
             }
         }
         if self.log_revealer.reveals_child() {
@@ -851,12 +881,22 @@ impl GameView {
 
     pub fn on_launch_log_cleared(&self, iid: &str) {
         if self.install_id.borrow().as_deref() == Some(iid) {
+            self.pending_log.borrow_mut().clear();
             self.log_has_lines.set(false);
             self.log_buffer.set_text(&i18n::tr("gtk_ui.live_log_empty"));
         }
     }
 
+    pub fn on_playtime_updated(&self, iid: &str, total_playtime: i64) {
+        if self.install_id.borrow().as_deref() == Some(iid) {
+            self.playtime_lbl
+                .set_label(&format_playtime(total_playtime));
+        }
+    }
+
     fn sync_log_view(&self, iid: &str) {
+        // A pending flush would duplicate lines that are already in the ring buffer.
+        self.pending_log.borrow_mut().clear();
         let lines = self.app.get_launch_log(iid);
         if lines.is_empty() {
             self.log_has_lines.set(false);

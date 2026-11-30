@@ -60,6 +60,13 @@ pub enum UiEvent {
         line: String,
     },
     LaunchLogCleared(String),
+    /// Lightweight playtime tick: only the playtime label needs to change.
+    /// Emitting `InstallsChanged` here used to rebuild the whole UI (and re-decode
+    /// every cover image) every 10 seconds while a game was running.
+    PlaytimeUpdated {
+        install_id: String,
+        total_playtime: i64,
+    },
     GameClosed(String),
     ConnectionStatus(String),
     UpdateAvailable(bool),
@@ -94,14 +101,25 @@ pub fn register_ui_listener<F: Fn(&UiEvent) + 'static>(cb: F) {
 }
 
 fn drain_ui_events() {
+    // Bound how much work a single idle iteration does so a flood of events
+    // cannot starve the GTK main loop. Remaining events are picked up by the
+    // next idle iteration.
+    const MAX_PER_DRAIN: usize = 512;
     DRAIN_SCHEDULED.store(false, Ordering::SeqCst);
-    loop {
+    for _ in 0..MAX_PER_DRAIN {
         let next = PENDING_EVENTS.lock().ok().and_then(|mut q| q.pop_front());
-        let Some(ev) = next else { break };
+        let Some(ev) = next else { return };
         UI_LISTENERS.with(|list| {
             for listener in list.borrow().iter() {
                 listener(&ev);
             }
+        });
+    }
+    let more = PENDING_EVENTS.lock().map(|q| !q.is_empty()).unwrap_or(false);
+    if more && !DRAIN_SCHEDULED.swap(true, Ordering::SeqCst) {
+        glib::idle_add(|| {
+            drain_ui_events();
+            glib::ControlFlow::Break
         });
     }
 }
@@ -236,8 +254,30 @@ impl AppCore {
     }
 
     pub fn emit(&self, ev: UiEvent) {
+        /// Consecutive log lines for the same install are merged into one queued
+        /// event. A game can emit tens of thousands of lines per second; without
+        /// this the queue grows without bound between main-loop drains.
+        const MAX_COALESCED_LOG: usize = 32 * 1024;
         if let Ok(mut q) = PENDING_EVENTS.lock() {
-            q.push_back(ev);
+            match ev {
+                UiEvent::LaunchLogLine { install_id, line } => {
+                    let merged = match q.back_mut() {
+                        Some(UiEvent::LaunchLogLine {
+                            install_id: last_id,
+                            line: last_line,
+                        }) if *last_id == install_id && last_line.len() < MAX_COALESCED_LOG => {
+                            last_line.push('\n');
+                            last_line.push_str(&line);
+                            true
+                        }
+                        _ => false,
+                    };
+                    if !merged {
+                        q.push_back(UiEvent::LaunchLogLine { install_id, line });
+                    }
+                }
+                other => q.push_back(other),
+            }
         }
         if !DRAIN_SCHEDULED.swap(true, Ordering::SeqCst) {
             glib::idle_add(|| {

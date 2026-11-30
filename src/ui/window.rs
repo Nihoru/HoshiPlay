@@ -770,6 +770,13 @@ impl MainWindow {
             UiEvent::LaunchLogCleared(install_id) => {
                 self.game_view.on_launch_log_cleared(install_id);
             }
+            UiEvent::PlaytimeUpdated {
+                install_id,
+                total_playtime,
+            } => {
+                self.game_view
+                    .on_playtime_updated(install_id, *total_playtime);
+            }
             UiEvent::GameClosed(iid) => {
                 self.game_view.on_game_closed(iid);
                 let act = self

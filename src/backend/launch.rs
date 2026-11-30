@@ -898,21 +898,51 @@ fn spawn_pipe_log_reader<R: Read + Send + 'static>(
     reader: R,
     stream_tag: &'static str,
 ) {
+    // A single un-terminated line (e.g. a progress bar using only `\r`, or a
+    // runaway log line) must never grow this buffer without bound. Split on
+    // both `\n` and `\r` and cap each emitted line.
+    const MAX_LINE: usize = 16 * 1024;
     std::thread::spawn(move || {
         let mut br = BufReader::new(reader);
-        let mut buf = Vec::with_capacity(256);
+        let mut buf: Vec<u8> = Vec::with_capacity(256);
         loop {
             buf.clear();
-            match br.read_until(b'\n', &mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    let line = String::from_utf8_lossy(&buf);
-                    let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
-                    if !trimmed.is_empty() {
-                        eprintln!("[{stream_tag}] {trimmed}");
-                        app.append_launch_log(&install_id, format!("[{stream_tag}] {trimmed}"));
+            let mut overflow = false;
+            loop {
+                let chunk = match br.fill_buf() {
+                    Ok(c) => c,
+                    Err(_) => return,
+                };
+                if chunk.is_empty() {
+                    break;
+                }
+                let term = chunk.iter().position(|&b| b == b'\n' || b == b'\r');
+                let take = term.map_or(chunk.len(), |i| i + 1);
+                if !overflow {
+                    let room = MAX_LINE.saturating_sub(buf.len());
+                    if take <= room {
+                        buf.extend_from_slice(&chunk[..take]);
+                    } else {
+                        buf.extend_from_slice(&chunk[..room]);
+                        overflow = true;
                     }
                 }
+                br.consume(take);
+                if term.is_some() {
+                    break;
+                }
+            }
+            if buf.is_empty() && !overflow {
+                break;
+            }
+            let line = String::from_utf8_lossy(&buf);
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            if !trimmed.is_empty() {
+                let suffix = if overflow { " [truncated]" } else { "" };
+                app.append_launch_log(
+                    &install_id,
+                    format!("[{stream_tag}]{suffix} {trimmed}"),
+                );
             }
         }
     });
@@ -1228,13 +1258,19 @@ fn start_playtime_tracker(
                 let new_total = (base_playtime + elapsed) as i64;
                 app.block_on(app.db.update_install_total_playtime(&install_id, new_total));
                 last_db_write_elapsed = elapsed;
-                app.emit(UiEvent::InstallsChanged);
+                // Only the playtime label changes here. Emitting `InstallsChanged`
+                // rebuilt the sidebar/catalog every 10s and re-decoded every cover.
+                app.emit(UiEvent::PlaytimeUpdated {
+                    install_id: install_id.clone(),
+                    total_playtime: new_total,
+                });
             }
             if !running {
                 if let Some(ref mut client) = rpc_client {
                     discord_rpc::terminate(client);
                 }
                 drop(keepawake);
+                crate::backend::utils::trim_allocator();
                 app.emit(UiEvent::GameClosed(install_id));
                 return;
             }

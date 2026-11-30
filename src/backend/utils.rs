@@ -43,6 +43,50 @@ pub fn raise_fd_limit(new_limit: i32) {
     }
 }
 
+/// Tune the glibc allocator for a GTK application that repeatedly decodes large
+/// images on short-lived worker threads.
+///
+/// By default glibc keeps growing the per-thread `mmap` threshold (up to 32 MiB),
+/// so big decode buffers stop being `mmap`ed and instead live in per-thread
+/// arenas. Those arenas are never returned to the OS, which made the launcher
+/// grow from ~280 MB to ~550 MB after a gaming session even though every buffer
+/// had been freed. Pinning the threshold keeps large buffers `mmap`-backed so
+/// they are released immediately, and disabling the dynamic threshold keeps the
+/// behaviour stable.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn tune_allocator() {
+    const M_TRIM_THRESHOLD: i32 = -1;
+    const M_MMAP_THRESHOLD: i32 = -3;
+    const THRESHOLD: i32 = 512 * 1024;
+
+    unsafe extern "C" {
+        fn mallopt(param: i32, value: i32) -> i32;
+    }
+    unsafe {
+        // Setting M_MMAP_THRESHOLD also disables glibc's dynamic threshold growth.
+        mallopt(M_MMAP_THRESHOLD, THRESHOLD);
+        mallopt(M_TRIM_THRESHOLD, THRESHOLD);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub fn tune_allocator() {}
+
+/// Ask glibc to return free heap pages to the OS. Cheap enough to call after
+/// batches of image decoding and when a game session ends.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn trim_allocator() {
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> i32;
+    }
+    unsafe {
+        let _ = malloc_trim(0);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub fn trim_allocator() {}
+
 pub fn prevent_system_idle(is_idle: bool) -> Option<keepawake::KeepAwake> {
     if !is_idle {
         return None;

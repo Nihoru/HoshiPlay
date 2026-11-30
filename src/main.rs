@@ -29,6 +29,8 @@ fn register_embedded_resources() {
 }
 
 fn main() -> gtk::glib::ExitCode {
+    // Must run before any worker threads allocate large image buffers.
+    utils::tune_allocator();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     utils::raise_fd_limit(8192);
 
