@@ -123,6 +123,11 @@
     padding: 0px;
 }
 
+.catalog-game-card-installed {
+    background-color: mix(@card_bg_color, @accent_bg_color, 0.05);
+    border-color: alpha(@accent_bg_color, 0.45);
+}
+
 .catalog-game-card:hover {
     border-color: alpha(@accent_bg_color, 0.65);
 }

@@ -310,6 +310,21 @@ impl MainWindow {
             }
         });
 
+        let key_ctrl = gtk::EventControllerKey::new();
+        let mw_key = Rc::downgrade(&mw);
+        key_ctrl.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape {
+                if let Some(w) = mw_key.upgrade() {
+                    if w.stack.visible_child_name().as_deref() == Some("game") {
+                        w.switch_nav_page("catalog", &i18n::tr("gtk_ui.catalog_title"), 0);
+                        return glib::Propagation::Stop;
+                    }
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        window.add_controller(key_ctrl);
+
         mw
     }
 

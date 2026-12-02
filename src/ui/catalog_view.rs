@@ -6,7 +6,7 @@ use crate::models::GameCatalogEntry;
 use crate::ui::cover_picture::CoverPicture;
 use crate::ui::custom_game_dialog::present_add_game_dialog;
 use crate::ui::game_settings_dialog::present_game_settings_dialog;
-use crate::ui::install_dialog::{present_install_dialog, present_install_dialog_with_locate};
+use crate::ui::install_dialog::present_install_dialog_with_locate;
 use crate::ui::repo_dialog::present_repo_dialog;
 use crate::ui::{load_cover_from_url, load_image_from_url};
 use gtk4 as gtk;
@@ -361,36 +361,15 @@ impl CatalogView {
         load_image_from_url(&self.app, &icon, gm.assets.game_icon.clone());
         art_overlay.add_overlay(&icon);
 
-        let installed_count = matched_ids.len();
-        if installed_count > 0 {
-            let badge_txt = if installed_count == 1 {
-                i18n::tr("gtk_ui.installed_badge")
-            } else {
-                i18n::tr_vars(
-                    "gtk_ui.installed_count_badge",
-                    &[("count", &installed_count.to_string())],
-                )
-            };
-            let badge = gtk::Label::builder()
-                .label(&badge_txt)
-                .css_classes(["installed-badge"])
-                .halign(gtk::Align::End)
-                .valign(gtk::Align::Start)
-                .margin_top(10)
-                .margin_end(10)
-                .build();
-            art_overlay.add_overlay(&badge);
-        } else {
-            let ver_badge = gtk::Label::builder()
-                .label(format!("v{}", gm.latest_version))
-                .css_classes(["version-pill-overlay"])
-                .halign(gtk::Align::End)
-                .valign(gtk::Align::Start)
-                .margin_top(10)
-                .margin_end(10)
-                .build();
-            art_overlay.add_overlay(&ver_badge);
-        }
+        let ver_badge = gtk::Label::builder()
+            .label(format!("v{}", gm.latest_version))
+            .css_classes(["version-pill-overlay"])
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::Start)
+            .margin_top(10)
+            .margin_end(10)
+            .build();
+        art_overlay.add_overlay(&ver_badge);
 
         card.append(&art_overlay);
 
@@ -414,12 +393,13 @@ impl CatalogView {
             .build();
 
         let meta_line = if gm.display_name.contains("(Global)") {
-            format!("v{}  •  Global", gm.latest_version)
+            "Global"
         } else {
-            format!("v{}", gm.latest_version)
+            ""
         };
         let meta = gtk::Label::builder()
-            .label(&meta_line)
+            .label(meta_line)
+            .visible(!meta_line.is_empty())
             .halign(gtk::Align::Start)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["caption", "dim-label"])
@@ -435,8 +415,9 @@ impl CatalogView {
             .build();
 
         if let Some(first_id) = matched_ids.into_iter().next() {
+            card.add_css_class("catalog-game-card-installed");
             let play_btn = gtk::Button::builder()
-                .label(&i18n::tr("game_button.play"))
+                .label(&i18n::tr("gtk_ui.play_game"))
                 .css_classes(["suggested-action"])
                 .hexpand(true)
                 .build();
@@ -479,7 +460,6 @@ impl CatalogView {
         } else {
             let install_btn = gtk::Button::builder()
                 .label(&i18n::tr("install_game.install_button"))
-                .css_classes(["suggested-action"])
                 .hexpand(true)
                 .build();
             let app_c = Arc::clone(&self.app);

@@ -792,6 +792,7 @@
     "custom_mode_runner": "Wine / Proton runner",
     "custom_mode_native": "Native Linux",
     "custom_validation_error": "Please enter a game name and choose an existing executable file.",
-    "custom_exe_missing_msg": "The executable file was not found at the configured path. Open Game Settings to choose the correct file."
+    "custom_exe_missing_msg": "The executable file was not found at the configured path. Open Game Settings to choose the correct file.",
+    "play_game": "Play"
   }
 }
