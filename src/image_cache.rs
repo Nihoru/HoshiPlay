@@ -157,6 +157,14 @@ impl ImageCache {
         if let Ok(mut f) = self.failed.lock() {
             f.clear();
         }
+        // In-memory texture caches live on the GTK main thread.
+        WEAK_TEXTURES.with(|map| map.borrow_mut().clear());
+        STRONG_TEXTURES.with(|cache| {
+            let mut c = cache.borrow_mut();
+            c.map.clear();
+            c.order.clear();
+            c.bytes = 0;
+        });
     }
 
     pub fn decode_bytes_scaled(bytes: &[u8], max_size: Option<(u32, u32)>) -> Option<DecodedImage> {
