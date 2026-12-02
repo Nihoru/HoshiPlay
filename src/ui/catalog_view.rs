@@ -152,7 +152,9 @@ impl CatalogView {
             .row_spacing(16)
             .column_spacing(16)
             .selection_mode(gtk::SelectionMode::None)
+            .activate_on_single_click(false)
             .homogeneous(true)
+            .css_classes(["catalog-flow"])
             .build();
 
         let empty_status = adw::StatusPage::builder()

@@ -115,6 +115,18 @@
     padding: 12px;
 }
 
+.catalog-flow > flowboxchild {
+    padding: 0px;
+    border-radius: 14px;
+    background: transparent;
+}
+
+.catalog-flow > flowboxchild:hover,
+.catalog-flow > flowboxchild:active,
+.catalog-flow > flowboxchild:selected {
+    background: transparent;
+}
+
 .catalog-game-card {
     background-color: @card_bg_color;
     color: @card_fg_color;
