@@ -321,17 +321,19 @@ impl GameView {
         // here would resize the toplevel on every progress tick (visible as
         // window jitter under tiling WMs such as niri).
         let transfer_phase = gtk::Label::builder()
-            .halign(gtk::Align::Start)
+            .halign(gtk::Align::Fill)
             .hexpand(true)
-            .width_chars(20)
-            .max_width_chars(20)
+            .xalign(0.0)
+            .width_chars(24)
+            .max_width_chars(24)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["heading"])
             .build();
         let transfer_stats = gtk::Label::builder()
             .halign(gtk::Align::End)
-            .width_chars(64)
-            .max_width_chars(64)
+            .xalign(1.0)
+            .width_chars(78)
+            .max_width_chars(78)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["caption", "mono", "dim-value"])
             .build();

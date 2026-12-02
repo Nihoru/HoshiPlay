@@ -214,8 +214,8 @@ impl DownloadsView {
             .halign(gtk::Align::Fill)
             .hexpand(true)
             .xalign(0.0)
-            .width_chars(64)
-            .max_width_chars(64)
+            .width_chars(78)
+            .max_width_chars(78)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["caption", "mono", "dim-value"])
             .build();

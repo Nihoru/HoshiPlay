@@ -1,9 +1,11 @@
 use crate::app::AppCore;
+use crate::backend::launch;
 use crate::backend::utils::clean_game_display_title;
 use crate::i18n;
 use crate::models::GameCatalogEntry;
 use crate::ui::cover_picture::CoverPicture;
 use crate::ui::custom_game_dialog::present_add_game_dialog;
+use crate::ui::game_settings_dialog::present_game_settings_dialog;
 use crate::ui::install_dialog::{present_install_dialog, present_install_dialog_with_locate};
 use crate::ui::repo_dialog::present_repo_dialog;
 use crate::ui::{load_cover_from_url, load_image_from_url};
@@ -433,29 +435,47 @@ impl CatalogView {
             .build();
 
         if let Some(first_id) = matched_ids.into_iter().next() {
-            let open_btn = gtk::Button::builder()
-                .label(&i18n::tr("gtk_ui.open_game"))
+            let play_btn = gtk::Button::builder()
+                .label(&i18n::tr("game_button.play"))
+                .css_classes(["suggested-action"])
                 .hexpand(true)
                 .build();
-            let on_open = Rc::clone(&self.on_open_existing);
-            open_btn.connect_clicked(move |_| on_open(first_id.clone()));
-            btn_row.append(&open_btn);
-
-            let add_btn = gtk::Button::builder()
-                .icon_name("list-add-symbolic")
-                .tooltip_text(&i18n::tr("gtk_ui.add_copy"))
-                .build();
-            let app_c = Arc::clone(&self.app);
-            let parent_w = self.widget.clone();
-            let on_inst = Rc::clone(&self.on_installed);
-            let entry_c = entry.clone();
-            add_btn.connect_clicked(move |_| {
-                let cb = Rc::clone(&on_inst);
-                present_install_dialog(&parent_w, Arc::clone(&app_c), entry_c.clone(), move |iid| {
-                    cb(iid);
-                });
+            let app_play = Arc::clone(&self.app);
+            let play_id = first_id.clone();
+            play_btn.connect_clicked(move |_| {
+                launch::game_launch(&app_play, &play_id);
             });
-            btn_row.append(&add_btn);
+            btn_row.append(&play_btn);
+
+            let settings_btn = gtk::Button::builder()
+                .icon_name("emblem-system-symbolic")
+                .tooltip_text(&i18n::tr("action_bar.game_settings_tooltip"))
+                .build();
+            let app_cfg = Arc::clone(&self.app);
+            let parent_w = self.widget.clone();
+            let cfg_id = first_id.clone();
+            settings_btn.connect_clicked(move |_| {
+                present_game_settings_dialog(&parent_w, Arc::clone(&app_cfg), cfg_id.clone());
+            });
+            btn_row.append(&settings_btn);
+
+            art_overlay.set_cursor_from_name(Some("pointer"));
+            title.set_cursor_from_name(Some("pointer"));
+            meta.set_cursor_from_name(Some("pointer"));
+
+            let click = gtk::GestureClick::new();
+            let card_w = card.clone();
+            let btn_row_w = btn_row.clone();
+            let on_open = Rc::clone(&self.on_open_existing);
+            click.connect_released(move |_, _, x, y| {
+                let hit_btn = card_w
+                    .pick(x, y, gtk::PickFlags::DEFAULT)
+                    .is_some_and(|w| w == btn_row_w || w.is_ancestor(&btn_row_w));
+                if !hit_btn {
+                    on_open(first_id.clone());
+                }
+            });
+            card.add_controller(click);
         } else {
             let install_btn = gtk::Button::builder()
                 .label(&i18n::tr("install_game.install_button"))
